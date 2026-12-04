@@ -15,6 +15,8 @@ from openai import AsyncOpenAI
 
 from rca_agent.agent.grounding import quoted_in
 from rca_agent.agent.prompts import (
+    EVIDENCE_ANALYSIS_SYSTEM,
+    EVIDENCE_CHAT_SYSTEM,
     TRACE_ANALYSIS_SYSTEM,
     TRACE_CHAT_SYSTEM,
     _neutralise,
@@ -26,6 +28,8 @@ from rca_agent.config import Settings
 from rca_agent.llm import AnalysisError, ProviderChain, build_chain
 from rca_agent.llm.chain import NO_PROVIDER_MESSAGE
 from rca_agent.models import (
+    EvidenceAnalysisRequest,
+    EvidenceItem,
     LLMChatReply,
     LLMTraceAnalysis,
     Suspect,
@@ -113,6 +117,86 @@ class TraceAnalyzer:
             llm=result.info,
         )
 
+    async def analyze_evidence(
+        self, ticket: Ticket, request: EvidenceAnalysisRequest
+    ) -> TraceAnalysis:
+        """Name suspect stages from checklist evidence, the same way as from Langfuse traces."""
+        if not self._chain.configured:
+            raise AnalysisError(NO_PROVIDER_MESSAGE)
+        digest, redactions, warnings = self._evidence_digest(request.evidence)
+        if not digest:
+            return TraceAnalysis(
+                summary="No text evidence could be read, so no culprit can be named yet.",
+                suspects=[],
+                ready_for_phase3=False,
+                missing_info=["Add pasted text or a text file for at least one checklist item."],
+                traces=[],
+                warnings=warnings,
+                digest="",
+                redactions=0,
+                llm=None,
+            )
+        context, context_redactions = redact(request.context)
+        message = "\n\n".join(
+            [
+                "Ticket:\n" + format_ticket_for_prompt(ticket, self._settings),
+                _data_block("engineer context", trim_middle(context, 5000) or "(none given)"),
+                _data_block("collected evidence", digest),
+            ]
+        )
+        result = await self._chain.parse(
+            [
+                {"role": "system", "content": EVIDENCE_ANALYSIS_SYSTEM},
+                {"role": "user", "content": message},
+            ],
+            LLMTraceAnalysis,
+        )
+        ai = result.parsed
+        suspects, check_warnings, ready = _check_suspects(ai.suspects, digest, ai.ready_for_phase3)
+        return TraceAnalysis(
+            summary=ai.summary,
+            suspects=suspects,
+            ready_for_phase3=ready,
+            missing_info=ai.missing_info,
+            traces=[],
+            warnings=warnings + check_warnings,
+            digest=digest,
+            redactions=redactions + context_redactions,
+            llm=result.info,
+        )
+
+    def _evidence_digest(self, items: list[EvidenceItem]) -> tuple[str, int, list[str]]:
+        """The text of the evidence, masked, grouped by checklist item and cut to the budget."""
+        usable: list[tuple[str, str]] = []
+        images = 0
+        for item in items:
+            if item.skipped:
+                continue
+            pieces = [item.content] if item.content.strip() else []
+            for part in item.parts:
+                if part.is_image:
+                    images += 1
+                elif part.content.strip():
+                    pieces.append(f"--- file: {part.name} ---\n{part.content}")
+            if pieces:
+                usable.append((item.checklist_item, "\n".join(pieces)))
+        warnings = (
+            [f"Screenshots ({images}) are not used to find the culprit; only text is read."]
+            if images
+            else []
+        )
+        if not usable:
+            return "", 0, warnings
+        share = max(self._settings.max_trace_chars // len(usable), 500)
+        blocks: list[str] = []
+        redactions = 0
+        for name, text in usable:
+            masked, count = redact(text)  # masked before cutting, so a cut cannot leave a secret
+            title, title_count = redact(name)
+            redactions += count + title_count
+            blocks.append(f"## {title}\n{trim_middle(masked, share)}")
+        return "\n\n".join(blocks), redactions, warnings
+
     async def chat(self, ticket: Ticket, request: TraceChatRequest) -> TraceChatResponse:
         if not self._chain.configured:
             raise AnalysisError(NO_PROVIDER_MESSAGE)
@@ -142,11 +226,13 @@ class TraceAnalyzer:
             )
         )
         redactions += count
+        from_evidence = request.source == "evidence"
+        source_label = "collected evidence" if from_evidence else "langfuse traces"
         message = "\n\n".join(
             [
                 "Ticket:\n" + format_ticket_for_prompt(ticket, self._settings),
                 _data_block("engineer context", context or "(none given)"),
-                _data_block("langfuse traces", digest),
+                _data_block(source_label, digest),
                 _data_block(
                     "earlier analysis",
                     f"Summary: {summary}\nCurrent suspects:\n{suspects_text or '(none)'}",
@@ -157,7 +243,10 @@ class TraceAnalyzer:
         )
         result = await self._chain.parse(
             [
-                {"role": "system", "content": TRACE_CHAT_SYSTEM},
+                {
+                    "role": "system",
+                    "content": EVIDENCE_CHAT_SYSTEM if from_evidence else TRACE_CHAT_SYSTEM,
+                },
                 {"role": "user", "content": message},
             ],
             LLMChatReply,

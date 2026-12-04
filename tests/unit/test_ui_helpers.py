@@ -356,3 +356,92 @@ def test_consent_text_names_the_repos_and_every_provider_that_may_get_the_code()
     assert "masked" in text
     only = consent_text(["ai-supervisor"], ["openai"])
     assert "NVIDIA" not in only and "OpenAI" in only
+
+
+# --- ticket lists and the progress strip ------------------------------------------------------
+
+TICKETS = [
+    {"key": "AI-102", "title": "Same company repeated", "status": "In Progress", "project": "AI"},
+    {"key": "PAY-7", "title": "Refund fails", "status": "To Do", "project": "PAY"},
+    {"key": "AI-9", "title": "Planner picks wrong tool", "status": "To Do", "project": "AI"},
+]
+
+
+def test_filter_tickets_matches_key_title_and_project_ignoring_case() -> None:
+    from rca_agent.ui.helpers import filter_tickets
+
+    assert filter_tickets(TICKETS, "") == TICKETS
+    assert filter_tickets(TICKETS, "  ") == TICKETS
+    assert [t["key"] for t in filter_tickets(TICKETS, "refund")] == ["PAY-7"]
+    assert [t["key"] for t in filter_tickets(TICKETS, "ai-")] == ["AI-102", "AI-9"]
+    assert [t["key"] for t in filter_tickets(TICKETS, "pay")] == ["PAY-7"]
+    assert filter_tickets(TICKETS, "zzz") == []
+
+
+def test_ticket_label_shows_key_then_title() -> None:
+    from rca_agent.ui.helpers import ticket_label
+
+    assert ticket_label(TICKETS[1]) == "PAY-7 - Refund fails"
+
+
+@pytest.mark.parametrize(
+    ("status", "colour"),
+    [
+        ("To Do", "gray"),
+        ("To-Do", "gray"),
+        ("In Progress", "blue"),
+        ("IN PROGRESS", "blue"),
+        ("In-Progress", "blue"),
+        ("Done", "green"),
+    ],
+)
+def test_status_badge_colours(status: str, colour: str) -> None:
+    from rca_agent.ui.helpers import status_badge
+
+    assert status_badge(status) == f":{colour}-badge[{status}]"
+    assert status_badge("") == ":gray-badge[no status]"
+
+
+def test_progress_starts_at_adding_evidence() -> None:
+    from rca_agent.ui.helpers import progress_steps
+
+    steps = progress_steps({}, "AI-1")
+    assert steps == [
+        ("Pick ticket", "done"),
+        ("Add evidence", "current"),
+        ("Confirm culprit", "todo"),
+        ("Generate RCA", "todo"),
+    ]
+
+
+def test_progress_follows_the_session_state() -> None:
+    from rca_agent.ui.helpers import progress_steps
+
+    state = {"trace_key": "AI-1", "trace_analysis": {"digest": "x"}}
+    assert [s for _, s in progress_steps(state, "AI-1")] == ["done", "done", "current", "todo"]
+    state["confirmed_culprit"] = {"stage": "x"}
+    assert [s for _, s in progress_steps(state, "AI-1")] == ["done", "done", "done", "current"]
+    state["rca_report"] = {"summary": "x"}
+    assert [s for _, s in progress_steps(state, "AI-1")] == ["done"] * 4
+    # state that belongs to another ticket does not count
+    assert [s for _, s in progress_steps(state, "AI-2")][1:] == ["current", "todo", "todo"]
+
+
+def test_checklist_evidence_also_counts_as_evidence() -> None:
+    from rca_agent.ui.helpers import progress_steps
+
+    state = {"brief_key": "AI-1", "evidence_result": {"ready_for_rca": True}}
+    assert progress_steps(state, "AI-1")[1] == ("Add evidence", "done")
+
+
+def test_next_step_hint_names_the_current_step() -> None:
+    from rca_agent.ui.helpers import next_step_hint, progress_steps
+
+    assert "Analyze traces" in next_step_hint(progress_steps({}, "AI-1"))
+    done = {
+        "trace_key": "AI-1",
+        "trace_analysis": {},
+        "confirmed_culprit": {"x": 1},
+        "rca_report": {"x": 1},
+    }
+    assert "copy" in next_step_hint(progress_steps(done, "AI-1")).lower()

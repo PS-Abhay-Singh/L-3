@@ -1,0 +1,15 @@
+{
+  "key": "AI-102",
+  "title": "Agent repeats the same company in every answer",
+  "description": "While checking AI-101 we saw the agent reuse one company id for several different companies in a single session.\n\nExpected: each company in the answer keeps its own id.",
+  "status": "In Progress",
+  "project": "AI",
+  "url": "https://example.atlassian.net/browse/AI-102",
+  "comments": [
+    {
+      "author": "Dana Ruiz",
+      "created": "2026-12-02T11:05:00.000+0000",
+      "body": "Picked this up. I think it is the same gate as AI-101. Session stage-session-12302."
+    }
+  ]
+}

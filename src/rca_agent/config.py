@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     jira_api_token: SecretStr | None = None
     jira_projects: Annotated[list[str], NoDecode] = []
     jira_todo_statuses: Annotated[list[str], NoDecode] = ["To Do"]
+    jira_in_progress_statuses: Annotated[list[str], NoDecode] = ["In Progress"]
     # Optional filters
     jira_board_id: int | None = None  # list issues through this board (agile API)
     jira_only_my_tickets: bool = False  # adds: assignee = currentUser()
@@ -70,7 +71,13 @@ class Settings(BaseSettings):
     max_trace_chars: int = 30000  # the trace digest sent to the model
     max_trace_steps: int = 150  # steps listed per trace before the middle is cut
 
-    @field_validator("jira_projects", "jira_todo_statuses", "jira_issue_types", mode="before")
+    @field_validator(
+        "jira_projects",
+        "jira_todo_statuses",
+        "jira_in_progress_statuses",
+        "jira_issue_types",
+        mode="before",
+    )
     @classmethod
     def _split_csv(cls, v: object) -> object:
         if isinstance(v, str):

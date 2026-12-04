@@ -24,6 +24,7 @@ from rca_agent.integrations.jira import TicketNotFoundError, TicketSource, build
 from rca_agent.llm import configured_provider_names
 from rca_agent.models import (
     CodeRepos,
+    EvidenceAnalysisRequest,
     EvidenceCheck,
     EvidenceCheckRequest,
     RCAReport,
@@ -104,6 +105,17 @@ async def list_tickets(source: TicketSource = Depends(get_ticket_source)) -> lis
         raise HTTPException(502, f"Jira request failed: {exc}") from exc
 
 
+@app.get("/tickets/in-progress", response_model=list[TicketSummary])
+async def list_in_progress_tickets(
+    source: TicketSource = Depends(get_ticket_source),
+) -> list[TicketSummary]:
+    """The caller's In Progress tickets. Declared before /tickets/{key} so it is not a key."""
+    try:
+        return await source.list_in_progress_tickets()
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Jira request failed: {exc}") from exc
+
+
 @app.get("/tickets/{key}", response_model=Ticket)
 async def get_ticket(key: str, source: TicketSource = Depends(get_ticket_source)) -> Ticket:
     try:
@@ -152,6 +164,20 @@ async def analyze_traces(
     ticket = await get_ticket(key, source)
     try:
         return await analyzer.analyze(ticket, body)
+    except AnalysisError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/tickets/{key}/evidence/culprit", response_model=TraceAnalysis)
+async def culprit_from_evidence(
+    key: str,
+    body: EvidenceAnalysisRequest,
+    source: TicketSource = Depends(get_ticket_source),
+    analyzer: TraceAnalyzer = Depends(get_trace_analyzer),
+) -> TraceAnalysis:
+    ticket = await get_ticket(key, source)
+    try:
+        return await analyzer.analyze_evidence(ticket, body)
     except AnalysisError as exc:
         raise HTTPException(503, str(exc)) from exc
 

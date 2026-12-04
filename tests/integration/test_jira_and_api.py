@@ -164,3 +164,61 @@ def test_api_end_to_end_in_dev_mode(dev_settings: Settings) -> None:
         assert c.get("/tickets/NOPE-1").status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+# --- the "my In Progress tickets" list -------------------------------------------------------
+
+
+@respx.mock
+async def test_in_progress_list_asks_for_my_in_progress_tickets(jira_settings: Settings) -> None:
+    route = respx.get(f"{BASE}/rest/api/3/search/jql").mock(
+        return_value=httpx.Response(200, json=ISSUES)
+    )
+    client = JiraClient(jira_settings)
+    tickets = await client.list_in_progress_tickets()
+    assert [t.key for t in tickets] == ["PAY-7"]
+    jql = route.calls[0].request.url.params["jql"]
+    assert 'project in ("PAY", "OPS")' in jql and 'status in ("In Progress")' in jql
+    assert "assignee = currentUser()" in jql  # "my" tickets, whatever JIRA_ONLY_MY_TICKETS says
+    assert 'status in ("To Do")' not in jql
+    await client.aclose()
+
+
+@respx.mock
+async def test_in_progress_statuses_are_configurable(jira_settings: Settings) -> None:
+    custom = jira_settings.model_copy(update={"jira_in_progress_statuses": ["Doing", "In Review"]})
+    route = respx.get(f"{BASE}/rest/api/3/search/jql").mock(
+        return_value=httpx.Response(200, json={"issues": []})
+    )
+    client = JiraClient(custom)
+    assert await client.list_in_progress_tickets() == []
+    assert 'status in ("Doing", "In Review")' in route.calls[0].request.url.params["jql"]
+    await client.aclose()
+
+
+def test_the_in_progress_statuses_default_to_in_progress() -> None:
+    assert Settings(_env_file=None).jira_in_progress_statuses == ["In Progress"]  # type: ignore[call-arg]
+
+
+async def test_sample_source_lists_in_progress_tickets_apart_from_to_do(
+    dev_settings: Settings,
+) -> None:
+    source = SampleTicketSource(dev_settings.sample_tickets_dir)
+    assert [t.key for t in await source.list_in_progress_tickets()] == ["AI-102"]
+    assert "AI-102" not in {t.key for t in await source.list_todo_tickets()}
+
+
+def test_the_api_lists_in_progress_tickets_and_the_route_is_not_a_ticket_key(
+    dev_settings: Settings,
+) -> None:
+    app.dependency_overrides[get_ticket_source] = lambda: SampleTicketSource(
+        dev_settings.sample_tickets_dir
+    )
+    try:
+        c = TestClient(app)
+        response = c.get("/tickets/in-progress")
+        assert response.status_code == 200
+        assert [(t["key"], t["status"]) for t in response.json()] == [("AI-102", "In Progress")]
+        assert c.get("/tickets/AI-102").json()["comments"]  # it opens like any other ticket
+    finally:
+        app.dependency_overrides.clear()

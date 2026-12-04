@@ -228,6 +228,13 @@ class TraceAnalysisRequest(BaseModel):
     context: str = Field(default="", max_length=5000)
 
 
+class EvidenceAnalysisRequest(BaseModel):
+    """Find the culprit from checklist evidence (pasted text and uploaded text files)."""
+
+    evidence: list[EvidenceItem] = Field(min_length=1, max_length=MAX_EVIDENCE_ITEMS)
+    context: str = Field(default="", max_length=5000)
+
+
 class TraceSummary(BaseModel):
     file: str
     trace_id: str
@@ -262,6 +269,8 @@ class TraceChatRequest(BaseModel):
     context: str = Field(default="", max_length=5000)
     history: list[ChatTurn] = Field(default_factory=list, max_length=MAX_CHAT_HISTORY)
     message: str = Field(min_length=1, max_length=2000)
+    # What the digest is made of: Langfuse traces, or checklist evidence (logs, pasted text).
+    source: Literal["traces", "evidence"] = "traces"
 
 
 class LLMChatReply(BaseModel):

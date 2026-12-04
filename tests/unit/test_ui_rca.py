@@ -285,3 +285,32 @@ def test_ai_text_cannot_load_images_in_the_page(api: Api) -> None:
     shown = [m.value for m in at.markdown] + [w.value for w in at.warning]
     assert any("attacker.example" in value for value in shown)  # still readable
     assert not any(re.search(r"(?<!\\)!\[", value) or "<img" in value for value in shown)
+
+
+def test_the_report_opens_with_a_summary_row(api: Api) -> None:
+    at = confirmed(rca_report=REPORT)
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics == {
+        "Confidence": "High",
+        "Hypotheses": "1",
+        "Code ranges read": "1",
+        "AI calls": "2",
+    }
+
+
+def test_the_engineer_gets_a_toast_when_the_rca_is_ready(api: Api) -> None:
+    at = confirmed()
+    at.checkbox(key="rca_consent_PAY-101").check().run()
+    button(at, "Generate RCA").click().run()
+    assert any("RCA ready" in t.value for t in at.toast)
+
+
+def test_the_engineer_gets_a_toast_when_the_culprit_is_confirmed(api: Api) -> None:
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.session_state["trace_key"] = "PAY-101"
+    at.session_state["trace_analysis"] = ANALYSIS
+    at.session_state["trace_suspects"] = ANALYSIS["suspects"]
+    at.session_state["trace_turns"] = []
+    at.run()
+    button(at, "Confirm culprit").click().run()
+    assert any("Culprit confirmed" in t.value for t in at.toast)

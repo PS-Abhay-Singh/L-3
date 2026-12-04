@@ -28,6 +28,12 @@ repositories, read-only, and writes a root cause analysis (RCA) with the code it
 
 - Lists To Do tickets from Jira Cloud, with optional filters: project, issue type (for example
   `Bug`), only tickets assigned to you, and a specific board.
+- A second list, **In Progress, mine**, shows the tickets assigned to you (the token owner) in
+  the statuses of `JIRA_IN_PROGRESS_STATUSES`. Pick from either list; both go through the same
+  brief, evidence and RCA steps. In dev mode `AI-102` is the sample In Progress ticket.
+- The page shows where you are (pick ticket, add evidence, confirm culprit, generate RCA) with a
+  hint for the next step, a search box for the ticket lists, status badges, a summary row on the
+  report, and short pop-up messages when a step finishes.
 - Loads a ticket's title, description and comments. Jira's rich-text format (ADF) is converted to
   plain text.
 - Returns a structured **TicketBrief**: problem, expected solution, known facts, unknowns, and an
@@ -94,7 +100,10 @@ what you typed in one tab stays when you use the other).
 
 ### What works today (Phase 3: RCA from the code)
 
-After **Confirm culprit** in trace mode, the page shows the repositories that will be read, a hints
+The same steps work from both tabs. In **Checklist evidence**, after **Check evidence**, step 6
+(**Find culprit from evidence**) has the AI read the text of your evidence (pasted text and text
+files; screenshots are not used) and name suspect stages, then the same chat and **Confirm
+culprit** as in trace mode. In either tab, after **Confirm culprit** the page shows the repositories that will be read, a hints
 box (optional: a file or function name), a consent tick-box and **Generate RCA**.
 
 - **Consent first.** The tick-box names the repositories and every AI provider that may receive code
@@ -128,7 +137,7 @@ box (optional: a file or function name), a consent tick-box and **Generate RCA**
 
 ### Verified
 
-- 436 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
+- 488 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
   replaced by fakes).
 - The NVIDIA fallback is tested with fakes only. It has not been run against the real NVIDIA
   service yet: add `NVIDIA_API_KEY` to `.env` to try it.
@@ -172,7 +181,8 @@ box (optional: a file or function name), a consent tick-box and **Generate RCA**
 - RCA: it reads the repository's default branch, which may differ from the version that ran when
   the trace was recorded (the report says which version it read). Only text source files are read
   (up to 200 KB each); very large repositories are listed up to 3000 files, and the report warns
-  when the list was cut. The RCA is offered in trace mode only. The sample repository is the only
+  when the list was cut. From checklist evidence the culprit is named from log text, so it has no step ids and rests on
+quoted evidence only. The sample repository is the only
   code available in dev mode.
 
 ---
@@ -227,6 +237,7 @@ All settings come from `.env` (or environment variables). Blank values count as 
 | `JIRA_EMAIL` / `JIRA_API_TOKEN` | | Atlassian account email and API token |
 | `JIRA_PROJECTS` | | Comma-separated project keys, e.g. `AI` |
 | `JIRA_TODO_STATUSES` | `To Do` | Comma-separated statuses to list |
+| `JIRA_IN_PROGRESS_STATUSES` | `In Progress` | Statuses for the "In Progress, mine" list (always `assignee = currentUser()`; project, issue type and board filters still apply) |
 | `JIRA_ISSUE_TYPES` | any | e.g. `Bug` adds `issuetype in ("Bug")` |
 | `JIRA_ONLY_MY_TICKETS` | `false` | `true` adds `assignee = currentUser()` (the token owner) |
 | `JIRA_BOARD_ID` | unset | List issues through this board (`/rest/agile/1.0/board/<id>/issue`) |
@@ -254,11 +265,13 @@ uses a Bitbucket username plus token.
 |---|---|
 | `GET /health` | Mode, `providers` (the AI providers in the order they are tried), `fallback_configured`, `openai_configured`, and `code_source` (`bitbucket`, `sample` or `null`) |
 | `GET /tickets` | To Do tickets (key, title, status, project) |
+| `GET /tickets/in-progress` | The caller's In Progress tickets, same shape |
 | `GET /tickets/{key}` | One ticket with description and comments |
 | `POST /tickets/{key}/brief` | The TicketBrief (problem, expected solution, facts, unknowns, evidence checklist) plus `llm` (who answered) |
 | `POST /tickets/{key}/evidence/check` | Checks pasted evidence per checklist item: verdicts, follow-up questions, `ready_for_rca` (true when at least one item is OK), `proceed_warnings`, and `llm` (who reviewed it; `null` if only the rules ran) |
 | `POST /tickets/{key}/trace-analysis` | Trace mode: reads uploaded Langfuse traces plus context and returns ranked suspect stages, what to check next, `ready_for_phase3`, a masked `digest`, and `llm` |
-| `POST /tickets/{key}/trace-chat` | One turn of the confirm-the-culprit chat. The caller sends back the `digest`, suspects and history (nothing is stored on the server) and gets a reply, updated suspects and open questions |
+| `POST /tickets/{key}/evidence/culprit` | Checklist mode: reads the evidence text (not screenshots) plus context and returns ranked suspect stages in the same shape as `trace-analysis` (`digest`, `suspects`, `ready_for_phase3`, `llm`) |
+| `POST /tickets/{key}/trace-chat` | One turn of the confirm-the-culprit chat (`source` is `traces` or `evidence`). The caller sends back the `digest`, suspects and history (nothing is stored on the server) and gets a reply, updated suspects and open questions |
 
 | `GET /tickets/{key}/code-repos` | RCA: the code source, the repositories mapped to the ticket's project, and the AI providers that may receive code |
 | `POST /tickets/{key}/rca` | RCA: takes the confirmed culprit, the trace `digest`, summary, context, optional `hints` and `allow_code_to_ai`; returns the RCAReport (JSON and Markdown). 400 without consent, 422 when no repository is mapped, 502 when Bitbucket refuses, 503 when no AI provider answers |

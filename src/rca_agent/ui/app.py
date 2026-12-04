@@ -20,10 +20,15 @@ from rca_agent.ui.helpers import (
     build_trace_request,
     collect_evidence,
     consent_text,
+    filter_tickets,
     llm_caption,
+    next_step_hint,
     parse_window_text,
+    progress_steps,
     shorten,
     show_llm_caption,
+    status_badge,
+    ticket_label,
 )
 
 API_URL = os.environ.get("RCA_API_URL", "http://localhost:8000")
@@ -37,6 +42,7 @@ TRACE_STATE = (
     "trace_context",
     "trace_suspects",
     "trace_ready",
+    "analysis_source",
     "trace_turns",
     "confirmed_culprit",
     "rca_report",
@@ -60,9 +66,8 @@ def api(method: str, path: str, payload: Any = None, timeout: float = UI_TIMEOUT
 def render_evidence_result(result: dict[str, Any]) -> None:
     if result["ready_for_rca"] and result["ai_reviewed"]:
         st.success(
-            "Enough usable evidence to go on. To find the root cause in the code, use the "
-            f"'{TRACE_MODE}' tab: analyze the Langfuse traces, confirm the culprit, then "
-            "generate the RCA."
+            "Enough usable evidence to go on. Next: find the culprit below (step 6), confirm "
+            "it, then generate the RCA from the code."
         )
     elif result["ready_for_rca"]:
         st.success("Rule checks passed, but relevance is not confirmed without the AI review.")
@@ -116,7 +121,7 @@ def render_suspect(index: int, suspect: dict[str, Any]) -> None:
                 st.markdown(f"- {step}")
 
 
-def render_trace_analysis(analysis: dict[str, Any]) -> None:
+def render_trace_analysis(analysis: dict[str, Any], source: str = "traces") -> None:
     show_llm_caption(analysis.get("llm"))
     for warning in analysis["warnings"]:
         st.warning(warning)
@@ -132,7 +137,9 @@ def render_trace_analysis(analysis: dict[str, Any]) -> None:
                 f"- `{t['file']}` · session {t['session_id'] or '?'} · {t['steps']} steps · "
                 f"{latency} · ended: {t['outcome'] or '?'}"
             )
-    st.markdown("**What the traces suggest**")
+    st.markdown(
+        "**What the evidence suggests**" if source == "evidence" else "**What the traces suggest**"
+    )
     st.write(analysis["summary"])
     suspects = st.session_state.get("trace_suspects") or []
     if suspects:
@@ -183,6 +190,7 @@ def render_chat(key: str) -> None:
             context=st.session_state.get("trace_context", ""),
             turns=st.session_state.get("trace_turns", []),
             message=message,
+            source=st.session_state.get("analysis_source", "traces"),
         )
     except ValueError as exc:
         st.error(str(exc))
@@ -216,6 +224,11 @@ SOURCE_LABELS = {"bitbucket": "Bitbucket, read-only", "sample": "sample repos (d
 def render_rca_report(report: dict[str, Any]) -> None:
     st.subheader("Root cause analysis")
     n = neutralise  # AI text must not load images or HTML from the page
+    summary_row = st.columns(4)
+    summary_row[0].metric("Confidence", str(report["confidence"]).title())
+    summary_row[1].metric("Hypotheses", len(report["hypotheses"]))
+    summary_row[2].metric("Code ranges read", len(report["files_read"]))
+    summary_row[3].metric("AI calls", len(report["llm"]))
     shown: set[tuple[str, str]] = set()
     for info in report["llm"]:
         caption = llm_caption(info)
@@ -308,6 +321,7 @@ def render_rca(key: str) -> None:
                     st.session_state["rca_report"] = api(
                         "POST", f"/tickets/{key}/rca", body, timeout=RCA_TIMEOUT_SECONDS
                     )
+                    st.toast("RCA ready: scroll down to read it.", icon="✅")
                 except Exception as exc:  # noqa: BLE001
                     show_error(exc)
     report = st.session_state.get("rca_report")
@@ -330,6 +344,7 @@ def render_confirm(key: str) -> None:
                 st.session_state.get("trace_turns", []),
             )
             st.session_state.pop("rca_report", None)  # it was about the previous culprit
+            st.toast(f"Culprit confirmed: {chosen['stage']}", icon="📌")
     confirmed = st.session_state.get("confirmed_culprit")
     if confirmed:
         st.success(
@@ -341,54 +356,111 @@ def render_confirm(key: str) -> None:
         render_rca(key)
 
 
-def render_trace_mode(key: str) -> None:
-    st.subheader("Langfuse traces")
-    st.caption(
-        "Upload one or more trace exports (JSON) and say what the ticket is about. One trace "
-        "is enough. The AI names the stage most likely behind the problem."
-    )
-    st.caption("Secrets in the traces and your context are masked before anything is sent to AI.")
-    st.file_uploader(
-        "Langfuse trace exports",
-        type=["json"],
-        accept_multiple_files=True,
-        key=f"trace_files_{key}",
-    )
-    st.text_area(
-        "Context (what is wrong, session or stage ids, what you already checked)",
-        height=120,
-        key=f"trace_ctx_{key}",
-    )
-    if st.button("Analyze traces", type="primary"):
-        try:
-            request = build_trace_request(st.session_state, key)
-        except ValueError as exc:
-            st.error(str(exc))
-        else:
-            with st.spinner("Reading the traces..."):
-                try:
-                    analysis = api("POST", f"/tickets/{key}/trace-analysis", request)
-                except Exception as exc:  # noqa: BLE001
-                    show_error(exc)
-                else:
-                    st.session_state["trace_key"] = key
-                    st.session_state["trace_analysis"] = analysis
-                    st.session_state["trace_context"] = request["context"]
-                    st.session_state["trace_suspects"] = analysis["suspects"]
-                    st.session_state["trace_ready"] = analysis["ready_for_phase3"]
-                    st.session_state["trace_turns"] = []
-                    st.session_state.pop("confirmed_culprit", None)
-                    st.session_state.pop("rca_report", None)
-
+def render_culprit_flow(key: str, source: str) -> None:
+    """The analysis, the chat, Confirm culprit and Generate RCA, in the tab that produced them."""
     analysis = st.session_state.get("trace_analysis")
-    if analysis:
-        st.subheader("Trace analysis")
-        render_trace_analysis(analysis)
-        render_chat(key)
-        render_confirm(key)
+    if not analysis or st.session_state.get("analysis_source", "traces") != source:
+        return
+    st.subheader("Evidence analysis" if source == "evidence" else "Trace analysis")
+    render_trace_analysis(analysis, source)
+    render_chat(key)
+    render_confirm(key)
+
+
+def render_trace_mode(key: str) -> None:
+    with st.container(border=True):
+        st.subheader("Langfuse traces")
+        st.caption(
+            "Upload one or more trace exports (JSON) and say what the ticket is about. One trace "
+            "is enough. The AI names the stage most likely behind the problem."
+        )
+        st.caption(
+            "Secrets in the traces and your context are masked before anything is sent to AI."
+        )
+        st.file_uploader(
+            "Langfuse trace exports",
+            type=["json"],
+            accept_multiple_files=True,
+            key=f"trace_files_{key}",
+        )
+        st.text_area(
+            "Context (what is wrong, session or stage ids, what you already checked)",
+            height=120,
+            key=f"trace_ctx_{key}",
+        )
+        if st.button("Analyze traces", type="primary"):
+            try:
+                request = build_trace_request(st.session_state, key)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                with st.spinner("Reading the traces..."):
+                    try:
+                        analysis = api("POST", f"/tickets/{key}/trace-analysis", request)
+                    except Exception as exc:  # noqa: BLE001
+                        show_error(exc)
+                    else:
+                        st.session_state["trace_key"] = key
+                        st.session_state["analysis_source"] = "traces"
+                        st.session_state["trace_analysis"] = analysis
+                        st.session_state["trace_context"] = request["context"]
+                        st.session_state["trace_suspects"] = analysis["suspects"]
+                        st.session_state["trace_ready"] = analysis["ready_for_phase3"]
+                        st.session_state["trace_turns"] = []
+                        st.session_state.pop("confirmed_culprit", None)
+                        st.session_state.pop("rca_report", None)
+                        st.toast("Traces analyzed", icon="🔎")
+
+    render_culprit_flow(key, "traces")
 
 
 # --- checklist mode -----------------------------------------------------------------------
+
+
+def render_evidence_culprit(key: str, brief: dict[str, Any]) -> None:
+    """Step 6: find the culprit from the evidence just checked, then the same flow as traces."""
+    st.subheader("6. Find the culprit")
+    st.caption(
+        "The AI reads the text of your evidence (pasted text and text files, not screenshots) and "
+        "names the stage most likely behind the problem. Talk it through, confirm the culprit, "
+        "then generate the RCA from the code."
+    )
+    st.text_area(
+        "What do you already know? (optional)",
+        height=80,
+        key=f"evid_ctx_{key}",
+    )
+    if st.button("Find culprit from evidence", type="primary"):
+        try:
+            evidence = collect_evidence(st.session_state, key, brief)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            if not evidence or all(e["skipped"] for e in evidence):
+                st.error("Add evidence for at least one checklist item first.")
+            else:
+                context = (st.session_state.get(f"evid_ctx_{key}") or "").strip()
+                with st.spinner("Reading the evidence..."):
+                    try:
+                        analysis = api(
+                            "POST",
+                            f"/tickets/{key}/evidence/culprit",
+                            {"evidence": evidence, "context": context},
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        show_error(exc)
+                    else:
+                        st.session_state["trace_key"] = key
+                        st.session_state["analysis_source"] = "evidence"
+                        st.session_state["trace_analysis"] = analysis
+                        st.session_state["trace_context"] = context
+                        st.session_state["trace_suspects"] = analysis["suspects"]
+                        st.session_state["trace_ready"] = analysis["ready_for_phase3"]
+                        st.session_state["trace_turns"] = []
+                        st.session_state.pop("confirmed_culprit", None)
+                        st.session_state.pop("rca_report", None)
+                        st.toast("Evidence analyzed", icon="🔎")
+    render_culprit_flow(key, "evidence")
 
 
 def render_checklist_mode(key: str) -> None:
@@ -397,81 +469,107 @@ def render_checklist_mode(key: str) -> None:
         st.info("Pick a ticket and click **Analyze ticket**.")
         return
     show_llm_caption(brief.get("llm"))
-    st.subheader("1. The problem, in simple words")
-    st.write(brief["problem"])
-    st.subheader("2. Expected solution")
-    st.write(brief["expected_solution"])
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown("**Known from the ticket**")
-        for f in brief["known_facts"]:
-            st.markdown(f"- {f}")
-    with c2:
-        st.markdown("**Not in the ticket (unknowns)**")
-        for u in brief["unknowns"]:
-            st.markdown(f"- {u}")
-    st.subheader("3. Evidence needed for RCA")
-    for i, e in enumerate(brief["evidence_needed"], start=1):
-        with st.expander(f"{i}. {e['item']}", expanded=(i == 1)):
-            st.caption(e["why"])
-            for n, step in enumerate(e["steps"], start=1):
-                st.markdown(f"{n}. {step}")
+    with st.container(border=True):
+        st.subheader("1. The problem, in simple words")
+        st.write(brief["problem"])
+        st.subheader("2. Expected solution")
+        st.write(brief["expected_solution"])
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**Known from the ticket**")
+            for f in brief["known_facts"]:
+                st.markdown(f"- {f}")
+        with c2:
+            st.markdown("**Not in the ticket (unknowns)**")
+            for u in brief["unknowns"]:
+                st.markdown(f"- {u}")
+        st.subheader("3. Evidence needed for RCA")
+        for i, e in enumerate(brief["evidence_needed"], start=1):
+            with st.expander(f"{i}. {e['item']}", expanded=(i == 1)):
+                st.caption(e["why"])
+                for n, step in enumerate(e["steps"], start=1):
+                    st.markdown(f"{n}. {step}")
 
-    st.subheader("4. Add your evidence")
-    st.caption(
-        "Paste or upload what you collected for each item above, then check it. "
-        "You can upload several files per item, including PNG/JPG screenshots. "
-        "One good item is enough to go on."
-    )
-    st.caption(
-        "Screenshots are read by an AI model and cannot be masked, so crop out passwords, "
-        "keys and personal data first. Text you paste or upload has secrets masked."
-    )
-    for i, e in enumerate(brief["evidence_needed"]):
-        with st.expander(f"{i + 1}. {e['item']}", expanded=(i == 0)):
-            skipped = st.checkbox("I can't get this", key=f"skip_{key}_{i}")
-            if skipped:
-                st.text_input("Why not?", key=f"skip_reason_{key}_{i}")
-            else:
-                st.text_area("Paste here", height=140, key=f"text_{key}_{i}")
-                st.file_uploader(
-                    "...or upload files",
-                    type=["log", "txt", "json", "csv", "png", "jpg", "jpeg"],
-                    accept_multiple_files=True,
-                    key=f"file_{key}_{i}",
-                )
-    w1, w2 = st.columns(2)
-    w1.text_input(f"Incident window start (UTC, {WINDOW_HINT})", key=f"win_start_{key}")
-    w2.text_input(f"Incident window end (UTC, {WINDOW_HINT})", key=f"win_end_{key}")
-    st.text_input("Example failing request or trace id", key=f"example_id_{key}")
-
-    if st.button("Check evidence", type="primary"):
-        try:
-            window_start = parse_window_text(st.session_state.get(f"win_start_{key}", ""))
-            window_end = parse_window_text(st.session_state.get(f"win_end_{key}", ""))
-            evidence = collect_evidence(st.session_state, key, brief)
-        except ValueError as exc:
-            st.error(str(exc))
-        else:
-            payload = {
-                "brief": brief,
-                "evidence": evidence,
-                "window_start": window_start,
-                "window_end": window_end,
-                "example_id": (st.session_state.get(f"example_id_{key}") or "").strip() or None,
-            }
-            with st.spinner("Checking the evidence..."):
-                try:
-                    st.session_state["evidence_result"] = api(
-                        "POST", f"/tickets/{key}/evidence/check", payload
+    with st.container(border=True):
+        st.subheader("4. Add your evidence")
+        st.caption(
+            "Paste or upload what you collected for each item above, then check it. "
+            "You can upload several files per item, including PNG/JPG screenshots. "
+            "One good item is enough to go on."
+        )
+        st.caption(
+            "Screenshots are read by an AI model and cannot be masked, so crop out passwords, "
+            "keys and personal data first. Text you paste or upload has secrets masked."
+        )
+        for i, e in enumerate(brief["evidence_needed"]):
+            with st.expander(f"{i + 1}. {e['item']}", expanded=(i == 0)):
+                skipped = st.checkbox("I can't get this", key=f"skip_{key}_{i}")
+                if skipped:
+                    st.text_input("Why not?", key=f"skip_reason_{key}_{i}")
+                else:
+                    st.text_area("Paste here", height=140, key=f"text_{key}_{i}")
+                    st.file_uploader(
+                        "...or upload files",
+                        type=["log", "txt", "json", "csv", "png", "jpg", "jpeg"],
+                        accept_multiple_files=True,
+                        key=f"file_{key}_{i}",
                     )
-                except Exception as exc:  # noqa: BLE001
-                    show_error(exc)
+        w1, w2 = st.columns(2)
+        w1.text_input(f"Incident window start (UTC, {WINDOW_HINT})", key=f"win_start_{key}")
+        w2.text_input(f"Incident window end (UTC, {WINDOW_HINT})", key=f"win_end_{key}")
+        st.text_input("Example failing request or trace id", key=f"example_id_{key}")
+
+        if st.button("Check evidence", type="primary"):
+            try:
+                window_start = parse_window_text(st.session_state.get(f"win_start_{key}", ""))
+                window_end = parse_window_text(st.session_state.get(f"win_end_{key}", ""))
+                evidence = collect_evidence(st.session_state, key, brief)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                payload = {
+                    "brief": brief,
+                    "evidence": evidence,
+                    "window_start": window_start,
+                    "window_end": window_end,
+                    "example_id": (st.session_state.get(f"example_id_{key}") or "").strip() or None,
+                }
+                with st.spinner("Checking the evidence..."):
+                    try:
+                        st.session_state["evidence_result"] = api(
+                            "POST", f"/tickets/{key}/evidence/check", payload
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        show_error(exc)
 
     result = st.session_state.get("evidence_result")
     if result:
-        st.subheader("5. Evidence check")
-        render_evidence_result(result)
+        with st.container(border=True):
+            st.subheader("5. Evidence check")
+            render_evidence_result(result)
+        with st.container(border=True):
+            render_evidence_culprit(key, brief)
+
+
+STRIP_STYLE = (
+    "<style>.steps{display:flex;gap:.5rem;flex-wrap:wrap;margin:.25rem 0 .75rem}"
+    ".step{padding:.25rem .8rem;border-radius:999px;font-size:.9rem;"
+    "border:1px solid rgba(128,128,128,.4)}"
+    ".step.done{background:rgba(33,160,80,.15);border-color:rgba(33,160,80,.6)}"
+    ".step.current{background:rgba(30,110,230,.15);border-color:rgba(30,110,230,.7);"
+    "font-weight:600}"
+    ".step.todo{opacity:.6}</style>"
+)
+STEP_ICONS = {"done": "✓", "current": "▶", "todo": "○"}
+
+
+def render_progress_strip(steps: list[tuple[str, str]]) -> None:
+    """Where the engineer is in the flow: ticket, evidence, culprit, RCA."""
+    pills = "".join(
+        f'<span class="step {status}">{STEP_ICONS[status]} {i}. {label}</span>'
+        for i, (label, status) in enumerate(steps, start=1)
+    )
+    st.markdown(f'{STRIP_STYLE}<div class="steps">{pills}</div>', unsafe_allow_html=True)
 
 
 # --- page ---------------------------------------------------------------------------------
@@ -486,6 +584,13 @@ except Exception as exc:  # noqa: BLE001
     show_error(exc)
     st.stop()
 
+try:
+    in_progress: list[dict[str, Any]] | None = api("GET", "/tickets/in-progress")
+except Exception:  # noqa: BLE001  # an older API has no such route; the To Do list still works
+    in_progress = None
+
+LIST_TODO, LIST_PROGRESS = "todo", "in_progress"
+
 with st.sidebar:
     mode = "DEV (sample tickets)" if health["dev_mode"] else "Jira (read-only)"
     st.caption(f"Mode: **{mode}**")
@@ -499,11 +604,35 @@ with st.sidebar:
         )
     else:
         st.warning("No AI key (OPENAI_API_KEY or NVIDIA_API_KEY): only canned briefs will work.")
-    if not tickets:
+    if not tickets and not in_progress:
         st.info("No To Do tickets found.")
         st.stop()
-    labels = {f"{t['key']} - {t['title']}": t["key"] for t in tickets}
-    choice = st.selectbox("To Do tickets", list(labels))
+
+    st.markdown("**Tickets**")
+    lists = {LIST_TODO: ("To Do", tickets)}
+    if in_progress is not None:
+        lists[LIST_PROGRESS] = ("In Progress, mine", in_progress)
+    else:
+        st.caption("The In Progress list needs the newer API: restart the API to enable it.")
+    which = st.radio(
+        "Ticket list",
+        list(lists),
+        format_func=lambda name: f"{lists[name][0]} ({len(lists[name][1])})",
+        key="ticket_list",
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    list_title, list_tickets = lists[which]
+    if not list_tickets:
+        st.info(f"No {list_title.split(',')[0]} tickets found.")
+        st.stop()
+    st.text_input("Search tickets", key="ticket_filter", placeholder="key, title or project")
+    matching = filter_tickets(list_tickets, st.session_state.get("ticket_filter", ""))
+    if not matching:
+        st.info("No tickets match the search.")
+        st.stop()
+    labels = {ticket_label(t): t["key"] for t in matching}
+    choice = st.selectbox("Ticket", list(labels), key=f"ticket_pick_{which}")
     key = labels[choice]
     analyze = st.button("Analyze ticket", type="primary", use_container_width=True)
 
@@ -529,22 +658,26 @@ except Exception as exc:  # noqa: BLE001
     show_error(exc)
     st.stop()
 
-left, right = st.columns([1, 1])
+steps = progress_steps(st.session_state, key)
+render_progress_strip(steps)
+st.info(next_step_hint(steps))
 
-with left:
+# The ticket on top, the work below it, both at full width (no cramped half-width columns).
+with st.container(border=True):
     st.subheader(f"{ticket['key']}: {ticket['title']}")
-    st.caption(f"Status: {ticket['status']}  |  Project: {ticket['project']}")
-    with st.expander("Ticket description", expanded=False):
+    st.markdown(f"{status_badge(ticket['status'])} :gray-badge[{ticket['project']}]")
+    description_col, comments_col = st.columns(2)
+    with description_col, st.expander("Ticket description", expanded=False):
         st.text(ticket["description"] or "(empty)")
-    with st.expander(f"Comments ({len(ticket['comments'])})", expanded=False):
+    with comments_col, st.expander(f"Comments ({len(ticket['comments'])})", expanded=False):
         for c in ticket["comments"]:
             st.markdown(f"**{c['author']}** · {c['created']}")
             st.text(c["body"])
 
-with right:
-    # Both tabs are drawn on every run, so what you typed in one is kept while you use the other.
-    checklist_tab, trace_tab = st.tabs([CHECKLIST_MODE, TRACE_MODE])
-    with checklist_tab:
-        render_checklist_mode(key)
-    with trace_tab:
-        render_trace_mode(key)
+st.markdown("##### How do you want to find the culprit?")
+# Both tabs are drawn on every run, so what you typed in one is kept while you use the other.
+checklist_tab, trace_tab = st.tabs([CHECKLIST_MODE, TRACE_MODE])
+with checklist_tab:
+    render_checklist_mode(key)
+with trace_tab:
+    render_trace_mode(key)

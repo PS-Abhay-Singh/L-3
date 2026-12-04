@@ -191,6 +191,7 @@ def build_chat_request(
     context: str,
     turns: list[dict[str, Any]],
     message: str,
+    source: str = "traces",
 ) -> dict[str, Any]:
     """The body for /trace-chat. Only role and text of the last turns go back to the API."""
     message = message.strip()
@@ -206,6 +207,7 @@ def build_chat_request(
         "context": context,
         "history": history,
         "message": message,
+        "source": source,
     }
 
 
@@ -266,3 +268,66 @@ def build_rca_request(state: _State, key: str) -> dict[str, Any]:
         "hints": hints,
         "allow_code_to_ai": True,
     }
+
+
+# --- ticket lists and the progress strip --------------------------------------------------
+
+_BADGE_COLOURS = {"to do": "gray", "in progress": "blue", "done": "green"}
+STEP_LABELS = ("Pick ticket", "Add evidence", "Confirm culprit", "Generate RCA")
+
+
+def filter_tickets(tickets: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """Tickets whose key, title or project contains `text` (case-insensitive). Blank keeps all."""
+    needle = text.strip().lower()
+    if not needle:
+        return tickets
+    return [t for t in tickets if needle in f"{t['key']} {t['title']} {t['project']}".lower()]
+
+
+def ticket_label(ticket: dict[str, Any]) -> str:
+    return f"{ticket['key']} - {ticket['title']}"
+
+
+def status_badge(status: str) -> str:
+    """A Streamlit coloured badge for a Jira status."""
+    normal = status.strip().lower().replace("-", " ").replace("_", " ")
+    colour = _BADGE_COLOURS.get(normal, "orange") if normal else "gray"
+    return f":{colour}-badge[{status.strip() or 'no status'}]"
+
+
+def progress_steps(state: _State, key: str) -> list[tuple[str, str]]:
+    """The four steps of the flow with "done" / "current" / "todo", from the session state.
+
+    Only state that belongs to this ticket counts (trace state is kept per ticket).
+    """
+    traced = state.get("trace_key") == key
+    evidence = (traced and state.get("trace_analysis") is not None) or (
+        state.get("brief_key") == key and bool(state.get("evidence_result"))
+    )
+    confirmed = traced and bool(state.get("confirmed_culprit"))
+    reported = traced and bool(state.get("rca_report"))
+    flags = [True, evidence, confirmed, reported]
+    current = next((i for i, done in enumerate(flags) if not done), None)
+    return [
+        (label, "done" if done else "current" if i == current else "todo")
+        for i, (label, done) in enumerate(zip(STEP_LABELS, flags, strict=True))
+    ]
+
+
+_HINTS = {
+    "Add evidence": (
+        "Next: open a tab below, add evidence (Langfuse traces or checklist logs) and click "
+        "Analyze traces or Check evidence."
+    ),
+    "Confirm culprit": (
+        "Next: talk it through in the chat, pick the stage and click Confirm culprit."
+    ),
+    "Generate RCA": "Next: tick the consent box and click Generate RCA.",
+}
+
+
+def next_step_hint(steps: list[tuple[str, str]]) -> str:
+    for label, status in steps:
+        if status == "current":
+            return _HINTS[label]
+    return "All done: review the report and copy the Markdown into the Jira ticket."

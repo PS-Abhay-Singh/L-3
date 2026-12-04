@@ -27,6 +27,7 @@ class TicketNotFoundError(Exception):
 
 class TicketSource(Protocol):
     async def list_todo_tickets(self) -> list[TicketSummary]: ...
+    async def list_in_progress_tickets(self) -> list[TicketSummary]: ...
     async def get_ticket(self, key: str) -> Ticket: ...
 
 
@@ -111,6 +112,7 @@ class JiraClient:
         self._base = settings.jira_base_url.rstrip("/")
         self._projects = settings.jira_projects
         self._statuses = settings.jira_todo_statuses
+        self._in_progress_statuses = settings.jira_in_progress_statuses
         self._issue_types = settings.jira_issue_types
         self._only_mine = settings.jira_only_my_tickets
         self._board_id = settings.jira_board_id
@@ -153,10 +155,15 @@ class JiraClient:
         return f"{where} ORDER BY created DESC".strip()
 
     async def list_todo_tickets(self) -> list[TicketSummary]:
+        return await self._search(self._statuses, self._only_mine)
+
+    async def list_in_progress_tickets(self) -> list[TicketSummary]:
+        # "My" tickets: always the token owner's, whatever JIRA_ONLY_MY_TICKETS says.
+        return await self._search(self._in_progress_statuses, True)
+
+    async def _search(self, statuses: list[str], only_mine: bool) -> list[TicketSummary]:
         params: dict[str, Any] = {
-            "jql": self.build_jql(
-                self._projects, self._statuses, self._issue_types, self._only_mine
-            ),
+            "jql": self.build_jql(self._projects, statuses, self._issue_types, only_mine),
             "fields": "summary,status,project",
             "maxResults": 50,
         }
@@ -226,10 +233,16 @@ class SampleTicketSource:
         return tickets
 
     async def list_todo_tickets(self) -> list[TicketSummary]:
+        return self._with_status("to do")
+
+    async def list_in_progress_tickets(self) -> list[TicketSummary]:
+        return self._with_status("in progress")
+
+    def _with_status(self, status: str) -> list[TicketSummary]:
         return [
             TicketSummary(key=t.key, title=t.title, status=t.status, project=t.project)
             for t in self._load_all()
-            if t.status.lower() == "to do"
+            if t.status.lower() == status
         ]
 
     async def get_ticket(self, key: str) -> Ticket:
