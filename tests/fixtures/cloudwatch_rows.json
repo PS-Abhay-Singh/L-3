@@ -1,0 +1,5 @@
+[
+  {"@timestamp": "2026-12-01 10:15:30.100", "@message": "INFO checkout started req-123", "@logStream": "api/1"},
+  {"@timestamp": "2026-12-01 10:15:31.200", "@message": "ERROR payment gateway timeout req-123 after 30000ms", "@logStream": "api/1"},
+  {"@timestamp": "2026-12-01 10:15:32.300", "@message": "INFO retrying checkout req-123", "@logStream": "api/1"}
+]

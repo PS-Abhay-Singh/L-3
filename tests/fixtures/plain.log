@@ -1,0 +1,3 @@
+2026-12-01T10:15:30.100Z INFO checkout started req-123
+2026-12-01T10:15:31.200Z ERROR payment gateway timeout req-123
+2026-12-01T10:15:32.300Z INFO retrying checkout req-123

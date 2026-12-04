@@ -1,0 +1,20 @@
+{
+  "key": "PAY-101",
+  "title": "Customers charged twice when retrying checkout after a timeout",
+  "description": "Several customers report that if the checkout page spins for a long time and they click 'Pay' again, they see two charges on their card statement.\n\nSeen on the web checkout, mostly on mobile. Support has 3 examples so far.\n\nExpected: a customer is only ever charged once per order.",
+  "status": "To Do",
+  "project": "PAY",
+  "url": "https://example.atlassian.net/browse/PAY-101",
+  "comments": [
+    {
+      "author": "Priya Nair",
+      "created": "2026-11-27T10:12:00.000+0000",
+      "body": "Order IDs from support: 88213, 88540, 88611. All three had two payment rows created within ~10 seconds of each other."
+    },
+    {
+      "author": "Marcus Lee",
+      "created": "2026-11-27T14:40:00.000+0000",
+      "body": "Not sure it is the gateway. I do not see retries from our side in the dashboards, but I have not looked at the payments-service logs."
+    }
+  ]
+}

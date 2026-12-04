@@ -1,0 +1,4 @@
+@timestamp,@message
+2026-12-01 10:15:30.100,INFO checkout started req-123
+2026-12-01 10:15:31.200,ERROR payment gateway timeout req-123
+2026-12-01 10:15:32.300,INFO retrying checkout req-123

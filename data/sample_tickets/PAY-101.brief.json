@@ -1,0 +1,58 @@
+{
+  "problem": "Some customers get charged two times for one order. It happens when checkout is slow, the customer taps 'Pay' again, and the system treats the second tap as a brand new payment.",
+  "expected_solution": "A customer is charged only once per order, even if they tap 'Pay' several times or the request is retried.",
+  "known_facts": [
+    "Seen on web checkout, mostly on mobile.",
+    "Support has 3 examples: orders 88213, 88540 and 88611.",
+    "In all 3 orders, two payment rows were created within about 10 seconds (per Priya Nair).",
+    "Marcus Lee does not see retries from our side in the dashboards, but has not checked the payments-service logs."
+  ],
+  "unknowns": [
+    "Which service creates the payment rows (the ticket does not name one).",
+    "Exact timestamps and timezone of the duplicate payments.",
+    "Whether the two requests carry the same idempotency key or request ID.",
+    "Whether the first request actually timed out or just responded slowly.",
+    "Whether this started after a recent deploy."
+  ],
+  "evidence_needed": [
+    {
+      "item": "payments-service logs for the 3 affected orders",
+      "why": "Shows whether two separate requests created two payments, and how far apart they arrived.",
+      "steps": [
+        "Open your log tool (for example Datadog, CloudWatch or Kibana) and choose the payments-service, production.",
+        "Set the time range to 1 hour around each order's payment time (use the payment row timestamps from the database or support).",
+        "Search for each order ID: 88213, 88540, 88611.",
+        "Copy every log line for that order, including timestamps, request IDs and HTTP status codes.",
+        "Paste them here, one block per order."
+      ]
+    },
+    {
+      "item": "Trace of one failing checkout (end to end)",
+      "why": "Shows where the first request stalled and whether the second one was a retry or a new request.",
+      "steps": [
+        "In your tracing tool (for example Datadog APM or Sentry), search for the request ID of order 88213.",
+        "Open the trace and expand all spans from the checkout page through payments-service to the payment gateway.",
+        "Note which span is slow or failed, and its duration.",
+        "Export or copy the span list (name, start time, duration, status)."
+      ]
+    },
+    {
+      "item": "Database rows for the duplicate payments",
+      "why": "Shows whether the two rows share an idempotency key or order reference.",
+      "steps": [
+        "Ask someone with read access to run: SELECT * FROM payments WHERE order_id IN (88213, 88540, 88611) ORDER BY created_at;",
+        "Copy the result, hiding any card or personal data.",
+        "Paste it here."
+      ]
+    },
+    {
+      "item": "Recent deploys of payments-service and checkout",
+      "why": "Helps tell whether a recent change introduced the problem.",
+      "steps": [
+        "Open your deployment history (for example the CI/CD page or Bitbucket pipelines).",
+        "List deploys of payments-service and the checkout frontend in the 14 days before the first duplicate charge.",
+        "Paste the version, date and commit message for each."
+      ]
+    }
+  ]
+}

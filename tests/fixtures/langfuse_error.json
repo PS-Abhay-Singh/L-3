@@ -1,0 +1,5 @@
+{"id": "trace-abc", "name": "checkout", "timestamp": "2026-12-01T10:15:30.000Z",
+ "observations": [
+  {"id": "o1", "type": "SPAN", "name": "call_gateway", "startTime": "2026-12-01T10:15:30.500Z", "level": "DEFAULT"},
+  {"id": "o2", "type": "SPAN", "name": "charge", "startTime": "2026-12-01T10:15:31.000Z", "level": "ERROR", "statusMessage": "Gateway timeout"}
+ ]}

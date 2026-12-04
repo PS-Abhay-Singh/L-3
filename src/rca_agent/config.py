@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     openai_model: str = "gpt-4o-mini"
 
+    # Fallback provider, used through the OpenAI SDK when OpenAI cannot answer.
+    nvidia_api_key: SecretStr | None = None
+    nvidia_model: str = "meta/llama-3.3-70b-instruct"
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    # Optional: a vision-capable NVIDIA model. Without it NVIDIA cannot read screenshots.
+    nvidia_vision_model: str | None = None
+
     jira_base_url: str = ""
     jira_email: str = ""
     jira_api_token: SecretStr | None = None
@@ -49,6 +56,10 @@ class Settings(BaseSettings):
     max_description_chars: int = 6000
     max_comment_chars: int = 1500
     max_comments: int = 20
+    max_evidence_chars: int = 8000  # per evidence item sent to the model
+    max_evidence_total_chars: int = 24000  # all evidence sent in one review
+    max_trace_chars: int = 30000  # the trace digest sent to the model
+    max_trace_steps: int = 150  # steps listed per trace before the middle is cut
 
     @field_validator("jira_projects", "jira_todo_statuses", "jira_issue_types", mode="before")
     @classmethod

@@ -1,0 +1,25 @@
+{
+  "trace": {
+    "id": "7c67cc6ba40889f5359ce396f2000f49",
+    "name": "rag_pipeline_gate",
+    "timestamp": "2026-11-19T21:37:21.692Z",
+    "sessionId": "stage-session-12302",
+    "userId": "5357",
+    "tags": ["rag_pipeline_gate", "resume"],
+    "latency": 40.0,
+    "input": "\"Acme store-level sales over the last 6 quarters\"",
+    "output": "{\"type\": \"interrupt\", \"stop_reason\": \"interrupt\", \"interrupts\": [{\"id\": \"early-company-selection\"}]}",
+    "metadata": "{\"fact_request_original_query\":\"Acme store-level sales over the last 6 quarters\",\"fact_request_fact_type\":[\"STORE_LEVEL_SALES\",\"REVENUE\"],\"fact_request_rag_required\":true,\"entity_resolution_candidate_names\":[\"Acme Co.\",\"Acme Foods\",\"Acme Retail\"],\"entity_resolution_candidate_ids\":[\"10417\",\"10417\",\"10417\"],\"resourceAttributes\":{\"service.name\":\"strands-agents\"},\"scope\":{\"name\":\"langfuse-sdk\",\"attributes\":{\"public_key\":\"pk-lf-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"}},\"attributes\":{\"gate.outcome\":\"interrupt\",\"gate.candidate_count\":\"3\",\"langfuse.tags\":\"[]\"},\"fact_request_final\":{\"company_ids\":[{\"company_id\":\"RSC1\",\"company_name\":\"Acme Co.\"}],\"metric\":null}}"
+  },
+  "observations": [
+    {"id": "aaaaaaaaaaaaaaa1", "parentObservationId": null, "name": "rag_pipeline_gate", "type": "SPAN", "level": "DEFAULT", "statusMessage": null, "startTime": "2026-11-19T21:37:21.700Z", "endTime": "2026-11-19T21:37:25.300Z", "latency": 3.6},
+    {"id": "aaaaaaaaaaaaaaa2", "parentObservationId": "aaaaaaaaaaaaaaa1", "name": "gate.company_resolution", "type": "SPAN", "level": "DEFAULT", "startTime": "2026-11-19T21:37:22.000Z", "latency": 1.5},
+    {"id": "aaaaaaaaaaaaaaa3", "parentObservationId": null, "name": "rag_pipeline_gate_resume", "type": "SPAN", "level": "DEFAULT", "startTime": "2026-11-19T21:38:20.000Z", "latency": 32.0},
+    {"id": "aaaaaaaaaaaaaaa4", "parentObservationId": "aaaaaaaaaaaaaaa3", "name": "LangGraph", "type": "CHAIN", "level": "DEFAULT", "startTime": "2026-11-19T21:38:20.060Z", "latency": 31.3},
+    {"id": "aaaaaaaaaaaaaaa5", "parentObservationId": "aaaaaaaaaaaaaaa4", "name": "prepare_input", "type": "CHAIN", "level": "DEFAULT", "startTime": "2026-11-19T21:38:20.100Z", "latency": 0.001},
+    {"id": "aaaaaaaaaaaaaaa6", "parentObservationId": "aaaaaaaaaaaaaaa4", "name": "retrieve_chunks", "type": "CHAIN", "level": "DEFAULT", "startTime": "2026-11-19T21:38:21.000Z", "latency": 12.5},
+    {"id": "aaaaaaaaaaaaaaa7", "parentObservationId": "aaaaaaaaaaaaaaa6", "name": "chat", "type": "GENERATION", "level": "DEFAULT", "startTime": "2026-11-19T21:38:22.000Z", "latency": 10.2},
+    {"id": "aaaaaaaaaaaaaaa8", "parentObservationId": "aaaaaaaaaaaaaaa4", "name": "chat", "type": "GENERATION", "level": "DEFAULT", "startTime": "2026-11-19T21:38:40.000Z", "latency": 1.6},
+    {"id": "aaaaaaaaaaaaaaa9", "parentObservationId": "aaaaaaaaaaaaaaa4", "name": "resolve_recency", "type": "CHAIN", "level": "WARNING", "statusMessage": "stale data used", "startTime": "2026-11-19T21:38:42.000Z", "latency": 9.2}
+  ]
+}

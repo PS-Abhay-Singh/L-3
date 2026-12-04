@@ -1,0 +1,4 @@
+{"results": [
+  [{"field": "@timestamp", "value": "2026-12-01 10:15:30.100"}, {"field": "@message", "value": "INFO checkout started req-123"}],
+  [{"field": "@timestamp", "value": "2026-12-01 10:15:31.200"}, {"field": "@message", "value": "ERROR payment gateway timeout req-123"}]
+], "statistics": {"recordsMatched": 2}}

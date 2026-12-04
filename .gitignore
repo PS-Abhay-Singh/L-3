@@ -7,7 +7,5 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 .claude
-tests
 L-3-initial-Description.pdf
-*.toml
-PAY*
+.superpowers/
