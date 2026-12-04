@@ -13,6 +13,7 @@ from rca_agent.agent.evidence import EvidenceChecker
 from rca_agent.agent.rca import RCAEngine, RCAInputError
 from rca_agent.agent.ticket_analyzer import AnalysisError, TicketAnalyzer
 from rca_agent.agent.trace_analysis import TraceAnalyzer
+from rca_agent.api.term_check import router as term_check_router
 from rca_agent.config import Settings, get_settings
 from rca_agent.integrations.code_source import (
     CodeSource,
@@ -82,6 +83,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Ticket RCA Agent", version="0.1.0", lifespan=lifespan)
+app.include_router(term_check_router)  # the separate term-check feature
 
 
 @app.get("/health")

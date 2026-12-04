@@ -62,6 +62,18 @@ class Settings(BaseSettings):
 
     rca_api_url: str = "http://localhost:8000"
 
+    # Term check (a separate feature): a read-only OpenSearch user searching report text.
+    opensearch_url: str = ""
+    opensearch_index: str = "finance_reports_lucene_v3"
+    opensearch_user: str = ""
+    opensearch_password: SecretStr | None = None
+    opensearch_verify_certs: bool = True
+    opensearch_ca_certs: Path | None = None  # only for a private certificate authority
+    opensearch_timeout_seconds: float = 15
+    opensearch_chunk_field: str = "chunk_index"  # the sortable chunk number field
+    opensearch_max_snippets: int = Field(default=5, ge=1, le=50)  # snippets shown per term
+    opensearch_max_chunks: int = Field(default=5000, ge=1)  # chunks read when joining a file
+
     # Jira answers (ticket lists, ticket + comments) are kept this long; 0 turns the cache off.
     ticket_cache_seconds: int = Field(default=300, ge=0)
 

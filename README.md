@@ -135,9 +135,30 @@ box (optional: a file or function name), a consent tick-box and **Generate RCA**
   Masking is pattern-based, so do not rely on it for secrets without a recognisable shape. Very
   long lines (minified code) are cut when shown. AI text is shown with images and HTML disabled.
 
+### Term check (a separate page)
+
+A feature of its own, apart from the ticket flow: the **Term check** page (in the Streamlit
+sidebar, below "app") tells you whether a word or phrase appears in a report file of an
+OpenSearch index (`finance_reports_lucene_v3` by default). Type a file name (`70241.pdf`, or the
+first part, `70241`) and one term per line. For each term it shows found or not found, the chunk
+numbers and short snippets with the matched words in bold.
+
+- **It reads only.** A read-only OpenSearch user, basic auth, one `_search` request type with fixed
+  query templates. The file name and terms are JSON values, never query syntax.
+- **No AI and no tickets.** Plain code. It ignores `DEV_MODE` and caches nothing. Without the
+  OPENSEARCH settings the page says it is off.
+- **How a term is searched:** the exact phrase first (the same query as the Dev Tools one: a `term`
+  on `file_name.keyword`, a `match_phrase` on `content`, highlights, sorted by chunk number); then
+  other spellings (case, plural, hyphen or space); then the whole file's chunks joined in order,
+  which also finds a phrase split across two chunks. "File not in the index" and "term not found"
+  are different answers. If a prefix matches several files you are asked for the exact name. A file
+  longer than `OPENSEARCH_MAX_CHUNKS` says so instead of claiming "not found".
+- **Check the connection:** `python scripts/check_opensearch.py` tests the address, login and
+  mapping. `python scripts/check_opensearch.py 70241.pdf "senior notes"` also runs a real check.
+
 ### Verified
 
-- 503 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
+- 609 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
   replaced by fakes).
 - The NVIDIA fallback is tested with fakes only. It has not been run against the real NVIDIA
   service yet: add `NVIDIA_API_KEY` to `.env` to try it.
@@ -238,6 +259,14 @@ All settings come from `.env` (or environment variables). Blank values count as 
 | `JIRA_PROJECTS` | | Comma-separated project keys, e.g. `AI` |
 | `JIRA_TODO_STATUSES` | `To Do` | Comma-separated statuses to list |
 | `JIRA_IN_PROGRESS_STATUSES` | `In Progress` | Statuses for the "In Progress, mine" list (always `assignee = currentUser()`; project, issue type and board filters still apply) |
+| `OPENSEARCH_URL` | | Term check: OpenSearch address, e.g. `https://host:9200` |
+| `OPENSEARCH_USER`, `OPENSEARCH_PASSWORD` | | A read-only user that may only search the index |
+| `OPENSEARCH_INDEX` | `finance_reports_lucene_v3` | The index to search |
+| `OPENSEARCH_VERIFY_CERTS` / `OPENSEARCH_CA_CERTS` | `true` / | Keep certificate checking on; set the CA file for a private certificate |
+| `OPENSEARCH_TIMEOUT_SECONDS` | `15` | Per request |
+| `OPENSEARCH_CHUNK_FIELD` | `chunk_index` | The sortable chunk number field |
+| `OPENSEARCH_MAX_SNIPPETS` | `5` | Snippets shown per term |
+| `OPENSEARCH_MAX_CHUNKS` | `5000` | Chunks read when a file is joined together |
 | `TICKET_CACHE_SECONDS` | `300` | How long Jira answers (ticket lists, a ticket with its comments) are remembered by the API, so one click is not many Jira calls. `0` turns it off. Dev mode reads local files and never caches. The sidebar button **Refresh from Jira** clears it |
 | `JIRA_ISSUE_TYPES` | any | e.g. `Bug` adds `issuetype in ("Bug")` |
 | `JIRA_ONLY_MY_TICKETS` | `false` | `true` adds `assignee = currentUser()` (the token owner) |
@@ -267,6 +296,8 @@ uses a Bitbucket username plus token.
 | `GET /health` | Mode, `providers` (the AI providers in the order they are tried), `fallback_configured`, `openai_configured`, and `code_source` (`bitbucket`, `sample` or `null`) |
 | `GET /tickets` | To Do tickets (key, title, status, project) |
 | `GET /tickets/in-progress` | The caller's In Progress tickets, same shape |
+| `GET /term-check/status` | Whether the term check is configured, and the index name |
+| `POST /term-check` | Body `{file_name, terms}`. Per term: found, chunk numbers, snippets, how it was found. 503 when not configured, 502 for a rejected login, unreachable host, timeout or server error |
 | `POST /cache/clear` | Forget remembered Jira answers (`{"cleared": true}`; `false` when nothing is cached, as in dev mode) |
 | `GET /tickets/{key}` | One ticket with description and comments |
 | `POST /tickets/{key}/brief` | The TicketBrief (problem, expected solution, facts, unknowns, evidence checklist) plus `llm` (who answered) |
@@ -354,8 +385,12 @@ src/rca_agent/
   agent/grounding.py         "is this quote really in that text" check shared by trace mode and RCA
   agent/redaction.py         mask secrets before sending to the model
   api/main.py                FastAPI app
-  ui/app.py                  Streamlit app
+  api/term_check.py          the /term-check router (included by main.py)
+  term_check/                the isolated term check: models, read-only OpenSearch client, search logic
+  ui/app.py                  Streamlit app (tickets)
+  ui/pages/1_Term_check.py   the Term check page; ui/term_check_helpers.py its helpers
   ui/helpers.py              upload decoding (text and images), time-window parsing, "who answered" caption
+scripts/check_opensearch.py   checks the OpenSearch connection for the term check
 tests/unit, tests/integration, tests/fixtures (sample evidence)
 .claude/launch.json          dev-server configs (api, ui) for the Claude desktop app
 ```
