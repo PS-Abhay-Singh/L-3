@@ -13,6 +13,7 @@ import re
 
 from openai import AsyncOpenAI
 
+from rca_agent.agent.grounding import quoted_in
 from rca_agent.agent.prompts import (
     TRACE_ANALYSIS_SYSTEM,
     TRACE_CHAT_SYSTEM,
@@ -193,14 +194,9 @@ def _data_block(kind: str, text: str) -> str:
     return f'<evidence kind="{kind}">\n{_neutralise(text)}\n</evidence>'
 
 
-def _squash(text: str) -> str:
-    return " ".join(text.lower().split())
-
-
 def _is_grounded(evidence: list[str], digest: str) -> bool:
     """True if some evidence the model quotes really appears in the digest."""
-    haystack = _squash(digest)
-    return any(len(q) >= 6 and q in haystack for q in (_squash(e) for e in evidence))
+    return any(quoted_in(e, digest) for e in evidence)
 
 
 def _check_suspects(

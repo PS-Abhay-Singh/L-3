@@ -8,8 +8,8 @@ tells you:
 3. **Exactly which logs, traces and info are needed for root-cause analysis (RCA)**, with
    step-by-step instructions for collecting each one
 
-Once you provide the evidence, a later phase will find the root cause using read-only access to
-Bitbucket.
+Once you provide the evidence (Langfuse traces), the agent reads the mapped Bitbucket
+repositories, read-only, and writes a root cause analysis (RCA) with the code it relies on.
 
 > **Safety:** Jira and Bitbucket access is read-only. No write scopes, no production access.
 > Secrets live only in `.env` (git-ignored).
@@ -22,7 +22,7 @@ Bitbucket.
 |---|---|---|
 | **1. Ticket understanding** | List To Do tickets, read a ticket, produce a simple brief and an evidence checklist | **Built and tested** |
 | **2. Evidence collection** | Paste/upload logs and traces per checklist item, check they are complete, ask follow-ups | **Built and tested** |
-| 3. RCA | Map stack traces to files/commits in Bitbucket, correlate with logs, output root cause, confidence and fix | Not started |
+| **3. RCA from the code** | After the culprit is confirmed in trace mode, read the mapped repositories (read-only), cite code and commits, output root cause, confidence and a suggested fix | **Built and tested** (fakes only, see "Not verified yet") |
 
 ### What works today (Phase 1)
 
@@ -91,11 +91,45 @@ what you typed in one tab stays when you use the other).
   update after each answer. **Confirm culprit** stores the chosen stage, step ids, session ids and
   your own messages as the starting point for Phase 3 (kept in the browser session only).
 - Secrets in the traces, your context and the chat are masked before anything goes to an AI.
-- Phase 3 (not built) will compare the repository code with the ticket and the confirmed stage.
+
+### What works today (Phase 3: RCA from the code)
+
+After **Confirm culprit** in trace mode, the page shows the repositories that will be read, a hints
+box (optional: a file or function name), a consent tick-box and **Generate RCA**.
+
+- **Consent first.** The tick-box names the repositories and every AI provider that may receive code
+  excerpts (OpenAI, and NVIDIA if OpenAI fails). Without it the API answers 400 and no code is
+  fetched or sent.
+- **Where the code comes from:** Bitbucket Cloud (read-only, GET requests only) when
+  `BITBUCKET_WORKSPACE` and `BITBUCKET_API_TOKEN` are set; otherwise, in dev mode only, the sample
+  repository in `data/sample_repos/` (ticket `AI-101`). The repositories come from `PROJECT_REPO_MAP`.
+  No clone, no writes to Bitbucket or Jira, no patches.
+- **How it works:** rules pick candidate files from the culprit stage, the cited step names, the
+  trace facts and your hints. The AI may then ask for up to 2 rounds of more files, commit history
+  or file names, and writes the final answer. At most 3 calls to the AI chain in all (each call may
+  try OpenAI first and NVIDIA after it). A repository that cannot be read is skipped with a warning
+  as long as another one can.
+- **Nothing is taken on trust.** A code citation is kept only if the file was really read, the lines
+  are inside what the AI was shown, and the quote is in those lines. Commit ids must be among the
+  commits read. Trace evidence must be quoted from the trace, ticket or context. Confidence is capped:
+  no valid code citation means low; code but no grounded trace fact means at most medium. Anything
+  dropped or lowered is listed in the report's warnings, and if no code citation survives the root
+  cause is labelled "Not proven". Facts from the trace must be quoted from the trace, ticket,
+  your context or hints (not from the AI's own earlier summary).
+- **Output:** summary, root cause with confidence, up to 3 hypotheses (each with trace evidence,
+  code lines and commits), suggested fix, what is not proven, what to check next, the files and
+  versions read, related pull requests, and a Markdown copy to paste into Jira. If no code can be
+  tied to the culprit, the report says "Not determined" and asks for hints instead of guessing.
+- Secrets in code, trace, ticket and hints are masked before anything goes to an AI (private keys
+  in code are masked line by line). Files named like secrets (`.env*`, key files, and config files
+  whose name contains secret, credential, password, token or service-account) are never requested.
+  Masking is pattern-based, so do not rely on it for secrets without a recognisable shape. Very
+  long lines (minified code) are cut when shown. AI text is shown with images and HTML disabled.
 
 ### Verified
 
-- 289 automated tests pass (Jira calls mocked with `respx`, the AI providers replaced by fakes).
+- 436 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
+  replaced by fakes).
 - The NVIDIA fallback is tested with fakes only. It has not been run against the real NVIDIA
   service yet: add `NVIDIA_API_KEY` to `.env` to try it.
 - `ruff` and `mypy --strict` are clean.
@@ -113,6 +147,9 @@ what you typed in one tab stays when you use the other).
 - **Trace mode with a real model:** the timeline builder was checked on one real Langfuse export
   (structure and rule facts), but the AI analysis and chat were only tested with fake models. The
   prompts may need tuning after the first real run.
+- **Phase 3 against real services:** nothing has run against a real Bitbucket workspace or a real
+  model yet. Bitbucket pagination, path handling and permission errors are tested with mocked
+  responses only. The RCA prompts are untuned on real data, and the NVIDIA path is tested with fakes.
 - The UI has not been checked visually in a browser.
 
 ### Known limitations
@@ -132,7 +169,11 @@ what you typed in one tab stays when you use the other).
   which step to open in Langfuse but not what it received. The chat keeps the last 20 turns. An
   analysis cites a step only if its id is in the digest, but the chat endpoint trusts the digest the
   caller sends back (the API has no authentication; run it locally).
-- Bitbucket settings are read from `.env` but not used until Phase 3.
+- RCA: it reads the repository's default branch, which may differ from the version that ran when
+  the trace was recorded (the report says which version it read). Only text source files are read
+  (up to 200 KB each); very large repositories are listed up to 3000 files, and the report warns
+  when the list was cut. The RCA is offered in trace mode only. The sample repository is the only
+  code available in dev mode.
 
 ---
 
@@ -189,9 +230,13 @@ All settings come from `.env` (or environment variables). Blank values count as 
 | `JIRA_ISSUE_TYPES` | any | e.g. `Bug` adds `issuetype in ("Bug")` |
 | `JIRA_ONLY_MY_TICKETS` | `false` | `true` adds `assignee = currentUser()` (the token owner) |
 | `JIRA_BOARD_ID` | unset | List issues through this board (`/rest/agile/1.0/board/<id>/issue`) |
-| `BITBUCKET_WORKSPACE` | | Workspace ID, e.g. `aggdata` (Phase 3) |
-| `BITBUCKET_EMAIL` / `BITBUCKET_API_TOKEN` | | Atlassian email + scoped token (Phase 3) |
-| `PROJECT_REPO_MAP` | `{}` | JSON: Jira project to repo slugs, e.g. `{"AI": ["ai-supervisor"]}` (Phase 3) |
+| `BITBUCKET_WORKSPACE` | | Workspace ID, e.g. `aggdata` (RCA) |
+| `BITBUCKET_EMAIL` / `BITBUCKET_API_TOKEN` | | Atlassian email + scoped token (RCA) |
+| `PROJECT_REPO_MAP` | `{}` | JSON: Jira project to repo slugs, e.g. `{"AI": ["ai-supervisor"]}` (RCA) |
+| `MAX_CODE_CHARS`, `MAX_CODE_TOTAL_CHARS` | 24000 / 40000 | Code sent in the first AI call, and in total over all rounds (RCA) |
+| `MAX_CODE_FILE_BYTES`, `MAX_CODE_LISTING` | 200000 / 3000 | Largest file read, and most files listed per repository (RCA) |
+| `RCA_MAX_ROUNDS` | 2 | Rounds in which the AI may ask for more code, before the final answer (RCA) |
+| `BITBUCKET_TIMEOUT_SECONDS` | 15 | Per-request timeout for Bitbucket (RCA) |
 | `MAX_DESCRIPTION_CHARS`, `MAX_COMMENT_CHARS`, `MAX_COMMENTS` | 6000 / 1500 / 20 | Limits on what is sent to the model |
 | `MAX_EVIDENCE_CHARS`, `MAX_EVIDENCE_TOTAL_CHARS` | 8000 / 24000 | Per-item and total evidence sent to the model (Phase 2) |
 | `MAX_TRACE_CHARS`, `MAX_TRACE_STEPS` | 30000 / 150 | Size of the trace digest sent to the model, and the most steps shown per trace (trace mode) |
@@ -199,7 +244,7 @@ All settings come from `.env` (or environment variables). Blank values count as 
 `RCA_API_URL` (default `http://localhost:8000`) is read by the Streamlit UI from the process
 environment, not from `.env`.
 
-Bitbucket token scopes (Phase 3): `read:user`, `read:workspace`, `read:repository`,
+Bitbucket token scopes (RCA): `read:user`, `read:workspace`, `read:repository`,
 `read:pullrequest`. Bitbucket REST uses the Atlassian email plus a scoped API token; `git clone`
 uses a Bitbucket username plus token.
 
@@ -207,13 +252,16 @@ uses a Bitbucket username plus token.
 
 | Method and path | Description |
 |---|---|
-| `GET /health` | Mode, `providers` (the AI providers in the order they are tried), `fallback_configured`, and `openai_configured` |
+| `GET /health` | Mode, `providers` (the AI providers in the order they are tried), `fallback_configured`, `openai_configured`, and `code_source` (`bitbucket`, `sample` or `null`) |
 | `GET /tickets` | To Do tickets (key, title, status, project) |
 | `GET /tickets/{key}` | One ticket with description and comments |
 | `POST /tickets/{key}/brief` | The TicketBrief (problem, expected solution, facts, unknowns, evidence checklist) plus `llm` (who answered) |
 | `POST /tickets/{key}/evidence/check` | Checks pasted evidence per checklist item: verdicts, follow-up questions, `ready_for_rca` (true when at least one item is OK), `proceed_warnings`, and `llm` (who reviewed it; `null` if only the rules ran) |
 | `POST /tickets/{key}/trace-analysis` | Trace mode: reads uploaded Langfuse traces plus context and returns ranked suspect stages, what to check next, `ready_for_phase3`, a masked `digest`, and `llm` |
 | `POST /tickets/{key}/trace-chat` | One turn of the confirm-the-culprit chat. The caller sends back the `digest`, suspects and history (nothing is stored on the server) and gets a reply, updated suspects and open questions |
+
+| `GET /tickets/{key}/code-repos` | RCA: the code source, the repositories mapped to the ticket's project, and the AI providers that may receive code |
+| `POST /tickets/{key}/rca` | RCA: takes the confirmed culprit, the trace `digest`, summary, context, optional `hints` and `allow_code_to_ai`; returns the RCAReport (JSON and Markdown). 400 without consent, 422 when no repository is mapped, 502 when Bitbucket refuses, 503 when no AI provider answers |
 
 Interactive docs are at http://localhost:8000/docs.
 
@@ -237,6 +285,9 @@ warning such as "OpenAI failed (rate limit): answered by the NVIDIA fallback". T
 one WARNING line per failed attempt (the reason only, never ticket or evidence content). If every
 provider fails, the API returns 503 listing each attempt, for example
 `openai: rate limit; nvidia: timeout`.
+
+RCA sends code excerpts (masked) to the same chain, and only after the engineer ticks the consent
+box, which names OpenAI and NVIDIA. To keep code away from NVIDIA, leave `NVIDIA_API_KEY` unset.
 
 Note: with a fallback configured, ticket and evidence text can be sent to NVIDIA when OpenAI
 fails. Evidence is scanned and secrets in it are masked before either call; the ticket's own
@@ -262,12 +313,15 @@ model responses.
 .env.example                 template for .env (no secrets)
 pyproject.toml               tooling config (pytest, ruff, mypy)
 requirements.txt / requirements-dev.txt
-data/sample_tickets/         PAY-101.json and its canned brief (PAY-101.brief.json)
+data/sample_tickets/         PAY-101.json and its canned brief (PAY-101.brief.json), AI-101.json
+data/sample_repos/           repos.json and the sample repository ai-supervisor (dev-mode RCA)
 src/rca_agent/
   config.py                  settings (pydantic-settings + .env)
-  models.py                  Ticket, TicketBrief, evidence request/result models, RCAResult
+  models.py                  Ticket, TicketBrief, evidence, trace and RCA request/report models
   textutil.py                trim long text to fit the context window
   integrations/jira.py       read-only Jira client, ADF to text, dev-mode sample source
+  integrations/code_source.py   the code-source interface, the local sample source, build_code_source
+  integrations/bitbucket.py  read-only Bitbucket Cloud client (GET only)
   agent/prompts.py           all prompts
   llm/chain.py               the provider order (OpenAI, then NVIDIA) and the fallback logic
   llm/providers.py           OpenAIProvider and NvidiaProvider (both via the OpenAI SDK)
@@ -278,6 +332,11 @@ src/rca_agent/
   agent/evidence_rules.py    rule checks per evidence item
   agent/trace_timeline.py    Langfuse trace export to a compact timeline and rule facts
   agent/trace_analysis.py    trace mode: suspect stages and the confirmation chat (through the chain)
+  agent/rca.py               Phase 3: the RCA engine (consent, gather code, explore rounds, final answer)
+  agent/rca_retrieval.py     keywords, file scoring and excerpts from the culprit, trace and hints
+  agent/rca_checks.py        validates citations, commits and trace evidence; caps confidence
+  agent/rca_markdown.py      the report as Markdown for Jira
+  agent/grounding.py         "is this quote really in that text" check shared by trace mode and RCA
   agent/redaction.py         mask secrets before sending to the model
   api/main.py                FastAPI app
   ui/app.py                  Streamlit app
@@ -286,18 +345,17 @@ tests/unit, tests/integration, tests/fixtures (sample evidence)
 .claude/launch.json          dev-server configs (api, ui) for the Claude desktop app
 ```
 
-`RCAResult` is already defined in `models.py` so the API surface stays stable. The Phase 3 modules
-(`rca.py`, `integrations/bitbucket.py`) do not exist yet.
 
 ## Roadmap
 
 1. **Phase 2 (done):** per-item evidence input (paste/upload), completeness checks, follow-ups.
    Possible later addition: a "Fetch for me" button that pulls logs from CloudWatch and traces from
    Langfuse (read-only) into the same boxes.
-2. **Phase 3:** Bitbucket read-only client, map stack traces to files and commits (branch and PR
-   names often contain the Jira key, for example `fix/AI-2745-...`), produce root cause,
-   confidence and a suggested fix. If quality is weak on `gpt-4o-mini`, use a stronger model for
-   this step only via `OPENAI_MODEL`.
+2. **Phase 3 (done, fakes only):** read-only Bitbucket client, RCA with checked citations,
+   confidence and a suggested fix. Next: try it on a real repository and a real model, tune the
+   prompts, and if quality is weak on `gpt-4o-mini`, use a stronger model via `OPENAI_MODEL`.
+   Possible later additions: following branch and PR names that contain the Jira key (for example
+   `fix/AI-2745-...`), and RCA from checklist-mode evidence.
 
 Logs live in CloudWatch and traces in Langfuse. Open question: whether to use one shared token or
 a dedicated service account.
@@ -309,6 +367,11 @@ a dedicated service account.
   `JIRA_ISSUE_TYPES` and `JIRA_ONLY_MY_TICKETS`. The assignee filter uses the owner of the API token.
 - **Brief returns 503:** no AI key is set (`OPENAI_API_KEY` or `NVIDIA_API_KEY`), or every
   provider failed (the message lists each reason). The `PAY-101` dev-mode sample works without keys.
+- **Generate RCA says "No repositories are mapped" (422):** set `PROJECT_REPO_MAP` in `.env`,
+  for example `{"AI": ["ai-supervisor"]}`, and restart the API.
+- **Generate RCA returns 502:** Bitbucket refused or could not be reached. The message names the
+  cause: the token (`BITBUCKET_API_TOKEN`, with `BITBUCKET_EMAIL`), its scopes (`read:repository`,
+  `read:pullrequest`), or a repository slug that is not in the workspace.
 - **Not sure whether the fallback is used:** `GET /health` shows `providers`; each answer's `llm`
   field says who answered.
 - **Python files or `python.exe` disappear from the project folder:** this happened once during

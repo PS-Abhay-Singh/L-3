@@ -8,14 +8,19 @@ from typing import Any
 import httpx
 import streamlit as st
 
+from rca_agent.agent.rca_markdown import neutralise
 from rca_agent.ui.helpers import (
     PROVIDER_NAMES,
+    RCA_TIMEOUT_SECONDS,
     UI_TIMEOUT_SECONDS,
     WINDOW_HINT,
     build_chat_request,
     build_confirmed_culprit,
+    build_rca_request,
     build_trace_request,
     collect_evidence,
+    consent_text,
+    llm_caption,
     parse_window_text,
     shorten,
     show_llm_caption,
@@ -34,6 +39,7 @@ TRACE_STATE = (
     "trace_ready",
     "trace_turns",
     "confirmed_culprit",
+    "rca_report",
 )
 
 STATUS_LABELS = {
@@ -45,8 +51,8 @@ STATUS_LABELS = {
 CONFIDENCE_LABELS = {"high": "🟢 high", "medium": "🟡 medium", "low": "⚪ low"}
 
 
-def api(method: str, path: str, payload: Any = None) -> Any:
-    resp = httpx.request(method, f"{API_URL}{path}", json=payload, timeout=UI_TIMEOUT_SECONDS)
+def api(method: str, path: str, payload: Any = None, timeout: float = UI_TIMEOUT_SECONDS) -> Any:
+    resp = httpx.request(method, f"{API_URL}{path}", json=payload, timeout=timeout)
     resp.raise_for_status()
     return resp.json()
 
@@ -54,7 +60,9 @@ def api(method: str, path: str, payload: Any = None) -> Any:
 def render_evidence_result(result: dict[str, Any]) -> None:
     if result["ready_for_rca"] and result["ai_reviewed"]:
         st.success(
-            "Enough usable evidence to go on. Next (Phase 3): find the root cause in Bitbucket."
+            "Enough usable evidence to go on. To find the root cause in the code, use the "
+            f"'{TRACE_MODE}' tab: analyze the Langfuse traces, confirm the culprit, then "
+            "generate the RCA."
         )
     elif result["ready_for_rca"]:
         st.success("Rule checks passed, but relevance is not confirmed without the AI review.")
@@ -202,6 +210,111 @@ def render_chat(key: str) -> None:
     st.rerun()
 
 
+SOURCE_LABELS = {"bitbucket": "Bitbucket, read-only", "sample": "sample repos (dev mode)"}
+
+
+def render_rca_report(report: dict[str, Any]) -> None:
+    st.subheader("Root cause analysis")
+    n = neutralise  # AI text must not load images or HTML from the page
+    shown: set[tuple[str, str]] = set()
+    for info in report["llm"]:
+        caption = llm_caption(info)
+        if caption and caption not in shown:
+            shown.add(caption)
+            (st.warning if caption[0] == "warning" else st.info)(caption[1])
+    for warning in report["warnings"]:
+        st.warning(n(warning))
+    level = CONFIDENCE_LABELS.get(report["confidence"], report["confidence"])
+    st.markdown(f"**Confidence: {level}**")
+    st.write(n(report["summary"]))
+    st.markdown("**Root cause**")
+    st.write(n(report["root_cause"]))
+    for number, hypothesis in enumerate(report["hypotheses"], start=1):
+        with st.container(border=True):
+            level = CONFIDENCE_LABELS.get(hypothesis["confidence"], hypothesis["confidence"])
+            st.markdown(f"**{number}. {n(hypothesis['title'])}** · {level}")
+            st.write(n(hypothesis["explanation"]))
+            for fact in hypothesis["trace_evidence"]:
+                st.markdown(f"- 🔎 {n(fact)}")
+            for c in hypothesis["code"]:
+                st.markdown(
+                    f"- 📄 `{c['repo']}/{c['path']}` lines {c['start_line']}-{c['end_line']}"
+                )
+                if c["quote"].strip():
+                    st.code(c["quote"].strip(), language=None)
+            if hypothesis["commits"]:
+                st.markdown("Commits: " + ", ".join(f"`{c}`" for c in hypothesis["commits"]))
+    st.markdown("**Suggested fix**")
+    st.write(n(report["suggested_fix"]))
+    for title, items in (
+        ("Not proven", report["not_proven"]),
+        ("Check next", report["next_checks"]),
+        ("Related pull requests", report["related_pull_requests"]),
+    ):
+        if items:
+            st.markdown(f"**{title}**")
+            for item in items:
+                st.markdown(f"- {n(item)}")
+    if report["files_read"]:
+        with st.expander(f"Code read ({len(report['files_read'])} file ranges)"):
+            for f in report["files_read"]:
+                st.markdown(
+                    f"- `{f['repo']}/{f['path']}` lines {f['start_line']}-{f['end_line']} "
+                    f"({f['ref']})"
+                )
+    if report["refs"]:
+        st.caption(
+            "Read from: " + ", ".join(report["refs"]) + ". The code may differ from the version "
+            "that ran when the trace was recorded."
+        )
+    if report["redactions"]:
+        st.caption(f"{report['redactions']} secret(s) were masked before anything was sent to AI.")
+    with st.expander("Markdown (copy into the Jira ticket)"):
+        st.code(report["markdown"], language="markdown")
+
+
+def render_rca(key: str) -> None:
+    st.subheader("Root cause analysis")
+    try:
+        repos = api("GET", f"/tickets/{key}/code-repos")
+    except Exception as exc:  # noqa: BLE001
+        show_error(exc)
+        return
+    if not repos["repos"]:
+        st.warning(
+            "No repositories are mapped to this ticket's project. Set PROJECT_REPO_MAP in .env, "
+            'for example {"PAY": ["your-repo"]}, then restart the API.'
+        )
+        return
+    st.markdown(
+        "Repositories to read: "
+        + ", ".join(f"`{r}`" for r in repos["repos"])
+        + f" ({SOURCE_LABELS.get(repos['source'], repos['source'])})"
+    )
+    st.text_area(
+        "Hints (optional: a file, function or module to look at)",
+        height=80,
+        key=f"rca_hints_{key}",
+    )
+    st.checkbox(consent_text(repos["repos"], repos["providers"]), key=f"rca_consent_{key}")
+    if st.button("Generate RCA", type="primary"):
+        try:
+            body = build_rca_request(st.session_state, key)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            with st.spinner("Reading the code and working out the root cause..."):
+                try:
+                    st.session_state["rca_report"] = api(
+                        "POST", f"/tickets/{key}/rca", body, timeout=RCA_TIMEOUT_SECONDS
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    show_error(exc)
+    report = st.session_state.get("rca_report")
+    if report:
+        render_rca_report(report)
+
+
 def render_confirm(key: str) -> None:
     suspects = st.session_state.get("trace_suspects") or []
     if suspects:
@@ -216,14 +329,16 @@ def render_confirm(key: str) -> None:
                 st.session_state["trace_analysis"]["traces"],
                 st.session_state.get("trace_turns", []),
             )
+            st.session_state.pop("rca_report", None)  # it was about the previous culprit
     confirmed = st.session_state.get("confirmed_culprit")
     if confirmed:
         st.success(
-            f"Culprit confirmed: {confirmed['stage']}. Phase 3 will compare the repository code "
-            "with the ticket and the trace, starting from this. Phase 3 is not built yet."
+            f"Culprit confirmed: {confirmed['stage']}. The RCA compares the repository code with "
+            "the ticket and the trace, starting from this."
         )
-        with st.expander("What Phase 3 will start from"):
+        with st.expander("What the RCA starts from"):
             st.json(confirmed)
+        render_rca(key)
 
 
 def render_trace_mode(key: str) -> None:
@@ -263,6 +378,7 @@ def render_trace_mode(key: str) -> None:
                     st.session_state["trace_ready"] = analysis["ready_for_phase3"]
                     st.session_state["trace_turns"] = []
                     st.session_state.pop("confirmed_culprit", None)
+                    st.session_state.pop("rca_report", None)
 
     analysis = st.session_state.get("trace_analysis")
     if analysis:

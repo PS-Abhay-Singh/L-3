@@ -15,6 +15,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
         MASK,
     ),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), MASK),  # the header of a cut-off key
     (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]+"), MASK),  # JWT
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), MASK),  # AWS access key id
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), MASK),  # OpenAI-style keys
@@ -35,6 +36,18 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), MASK),  # email
 ]
+
+
+# A line that is only base64: the body of a private key cut off by an excerpt window. Only used
+# for code, where such a line is almost never meant to be read (in logs it could be real data).
+_BASE64_LINE = re.compile(r"(?m)^([ \t]*(?:\d+\|[ \t]*)?)[A-Za-z0-9+/]{40,}={0,2}[ \t]*$")
+
+
+def redact_code(text: str) -> tuple[str, int]:
+    """`redact`, plus masking of lines that are only base64 (for source code excerpts)."""
+    text, total = redact(text)
+    text, count = _BASE64_LINE.subn(rf"\1{MASK}", text)
+    return text, total + count
 
 
 def redact(text: str) -> tuple[str, int]:

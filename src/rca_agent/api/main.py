@@ -10,14 +10,24 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException
 
 from rca_agent.agent.evidence import EvidenceChecker
+from rca_agent.agent.rca import RCAEngine, RCAInputError
 from rca_agent.agent.ticket_analyzer import AnalysisError, TicketAnalyzer
 from rca_agent.agent.trace_analysis import TraceAnalyzer
 from rca_agent.config import Settings, get_settings
+from rca_agent.integrations.code_source import (
+    CodeSource,
+    CodeSourceError,
+    build_code_source,
+    code_source_name,
+)
 from rca_agent.integrations.jira import TicketNotFoundError, TicketSource, build_ticket_source
 from rca_agent.llm import configured_provider_names
 from rca_agent.models import (
+    CodeRepos,
     EvidenceCheck,
     EvidenceCheckRequest,
+    RCAReport,
+    RCARequest,
     Ticket,
     TicketBriefResponse,
     TicketSummary,
@@ -48,13 +58,26 @@ def get_trace_analyzer() -> TraceAnalyzer:
     return TraceAnalyzer(get_settings())
 
 
+@lru_cache
+def get_code_source() -> CodeSource:
+    try:
+        return build_code_source(get_settings())
+    except CodeSourceError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+def get_rca_engine(source: CodeSource = Depends(get_code_source)) -> RCAEngine:
+    return RCAEngine(get_settings(), source=source)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
-    source = get_ticket_source()
-    close = getattr(source, "aclose", None)
-    if close:
-        await close()
+    for getter in (get_ticket_source, get_code_source):
+        if getter.cache_info().currsize:  # only close what was actually opened
+            close = getattr(getter(), "aclose", None)
+            if close:
+                await close()
 
 
 app = FastAPI(title="Ticket RCA Agent", version="0.1.0", lifespan=lifespan)
@@ -69,6 +92,7 @@ async def health(settings: Settings = Depends(get_settings)) -> dict[str, object
         "openai_configured": settings.openai_api_key is not None,
         "providers": providers,
         "fallback_configured": len(providers) > 1,
+        "code_source": code_source_name(settings),
     }
 
 
@@ -142,5 +166,38 @@ async def chat_about_traces(
     ticket = await get_ticket(key, source)
     try:
         return await analyzer.chat(ticket, body)
+    except AnalysisError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.get("/tickets/{key}/code-repos", response_model=CodeRepos)
+async def code_repos(
+    key: str,
+    source: TicketSource = Depends(get_ticket_source),
+    code: CodeSource = Depends(get_code_source),
+    settings: Settings = Depends(get_settings),
+) -> CodeRepos:
+    ticket = await get_ticket(key, source)
+    return CodeRepos(
+        source=code.name,
+        repos=code.repos_for_project(ticket.project),
+        providers=configured_provider_names(settings),
+    )
+
+
+@app.post("/tickets/{key}/rca", response_model=RCAReport)
+async def generate_rca(
+    key: str,
+    body: RCARequest,
+    source: TicketSource = Depends(get_ticket_source),
+    engine: RCAEngine = Depends(get_rca_engine),
+) -> RCAReport:
+    ticket = await get_ticket(key, source)
+    try:
+        return await engine.generate(ticket, body)
+    except RCAInputError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    except CodeSourceError as exc:
+        raise HTTPException(502, str(exc)) from exc
     except AnalysisError as exc:
         raise HTTPException(503, str(exc)) from exc

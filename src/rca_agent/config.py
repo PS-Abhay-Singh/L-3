@@ -50,6 +50,15 @@ class Settings(BaseSettings):
     # Jira project key -> Bitbucket repo slugs. A single string is accepted too.
     project_repo_map: dict[str, list[str]] = {}
 
+    bitbucket_timeout_seconds: float = 15
+    # Phase 3 (RCA) limits
+    sample_repos_dir: Path = PROJECT_ROOT / "data" / "sample_repos"
+    max_code_chars: int = 24000  # code excerpts in the first AI call
+    max_code_total_chars: int = 40000  # all code sent over all calls
+    max_code_file_bytes: int = 200_000  # larger files are skipped
+    max_code_listing: int = 3000  # files listed per repo before the list is cut
+    rca_max_rounds: int = 2  # exploration rounds before the final answer
+
     rca_api_url: str = "http://localhost:8000"
 
     # gpt-4o-mini has a limited context window: cap what we send.

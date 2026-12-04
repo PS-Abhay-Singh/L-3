@@ -95,6 +95,11 @@ def posts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
             {"key": "PAY-101", "title": TICKET["title"], "status": "To Do", "project": "PAY"}
         ],
         ("GET", "/tickets/PAY-101"): TICKET,
+        ("GET", "/tickets/PAY-101/code-repos"): {
+            "source": "sample",
+            "repos": [],
+            "providers": ["openai"],
+        },
         ("POST", "/tickets/PAY-101/trace-analysis"): ANALYSIS,
         ("POST", "/tickets/PAY-101/trace-chat"): CHAT,
     }

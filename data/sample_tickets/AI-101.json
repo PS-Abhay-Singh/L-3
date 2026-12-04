@@ -1,0 +1,15 @@
+{
+  "key": "AI-101",
+  "title": "Agent answered about the wrong company",
+  "description": "A user asked for 'Acme store-level sales over the last 6 quarters'. The agent did not ask which Acme (there are Acme Co., Acme Foods and Acme Retail) and answered for one company.\n\nExpected: when several companies match, the agent asks the user to choose.",
+  "status": "To Do",
+  "project": "AI",
+  "url": "https://example.atlassian.net/browse/AI-101",
+  "comments": [
+    {
+      "author": "Dana Ruiz",
+      "created": "2026-12-01T09:30:00.000+0000",
+      "body": "Session stage-session-12302. The trace shows three candidates but the run did not stop to ask."
+    }
+  ]
+}

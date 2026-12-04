@@ -223,3 +223,46 @@ def build_confirmed_culprit(
         "session_ids": sessions,
         "engineer_notes": [t["content"] for t in turns if t["role"] == "user"],
     }
+
+
+# --- RCA from the repository code ---------------------------------------------------------
+
+# Reading the code and up to three AI calls, each of which may fail slowly on OpenAI first.
+RCA_TIMEOUT_SECONDS = 600.0
+MAX_HINTS_CHARS = 2000
+
+
+def consent_text(repos: list[str], providers: list[str]) -> str:
+    """The sentence next to the tick-box: what is read and who may receive code excerpts."""
+    names = [_provider_name(p) for p in providers]
+    if not names:
+        who = "an AI provider"
+    elif len(names) == 1:
+        who = names[0]
+    else:
+        who = f"{names[0]} (and {', '.join(names[1:])} if {names[0]} fails)"
+    return (
+        f"I agree that code excerpts from {', '.join(repos)} are sent to {who}. "
+        "Secrets are masked first. Nothing is written to Bitbucket or Jira."
+    )
+
+
+def build_rca_request(state: _State, key: str) -> dict[str, Any]:
+    """The body for /rca. Raises ValueError with a message for the user."""
+    culprit = state.get("confirmed_culprit")
+    analysis = state.get("trace_analysis")
+    if not culprit or not analysis:
+        raise ValueError("Confirm the culprit first.")
+    if not state.get(f"rca_consent_{key}"):
+        raise ValueError("Tick the box to allow code excerpts to be sent to an AI provider first.")
+    hints = (state.get(f"rca_hints_{key}") or "").strip()
+    if len(hints) > MAX_HINTS_CHARS:
+        raise ValueError(f"Keep the hints under {MAX_HINTS_CHARS} characters.")
+    return {
+        "culprit": culprit,
+        "digest": analysis["digest"],
+        "summary": analysis["summary"],
+        "context": state.get("trace_context") or "",
+        "hints": hints,
+        "allow_code_to_ai": True,
+    }

@@ -283,3 +283,76 @@ def test_confirmed_culprit_matches_the_api_model() -> None:
     from rca_agent.ui.helpers import build_confirmed_culprit
 
     ConfirmedCulprit(**build_confirmed_culprit(SUSPECT, [], []))
+
+
+# --- Phase 3: the RCA request ---------------------------------------------------------------
+
+CULPRIT = {
+    "stage": "company resolution",
+    "observation_ids": ["aaaaaaaaaaaaaaa2"],
+    "why": "one id repeated",
+    "confidence": "medium",
+    "check_next": [],
+    "session_ids": ["s1"],
+    "engineer_notes": [],
+}
+
+
+def rca_state(**overrides: object) -> dict:  # type: ignore[type-arg]
+    state: dict = {  # type: ignore[type-arg]
+        "confirmed_culprit": CULPRIT,
+        "trace_analysis": {"digest": "TRACE 7c67 ...", "summary": "Company resolution is wrong."},
+        "trace_context": "Acme store sales",
+        "rca_hints_AI-1": "  look at gates/company_resolution.py  ",
+        "rca_consent_AI-1": True,
+    }
+    state.update(overrides)
+    return state
+
+
+def test_build_rca_request_collects_the_culprit_digest_hints_and_consent() -> None:
+    from rca_agent.ui.helpers import build_rca_request
+
+    body = build_rca_request(rca_state(), "AI-1")
+    assert body == {
+        "culprit": CULPRIT,
+        "digest": "TRACE 7c67 ...",
+        "summary": "Company resolution is wrong.",
+        "context": "Acme store sales",
+        "hints": "look at gates/company_resolution.py",
+        "allow_code_to_ai": True,
+    }
+
+
+def test_the_rca_request_matches_the_api_model() -> None:
+    from rca_agent.models import RCARequest
+    from rca_agent.ui.helpers import build_rca_request
+
+    RCARequest(**build_rca_request(rca_state(), "AI-1"))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"confirmed_culprit": None}, "Confirm the culprit"),
+        ({"rca_consent_AI-1": False}, "Tick the box"),
+        ({"rca_consent_AI-1": None}, "Tick the box"),
+        ({"rca_hints_AI-1": "x" * 2001}, "2000"),
+    ],
+)
+def test_build_rca_request_rejects_bad_input(overrides: dict, message: str) -> None:  # type: ignore[type-arg]
+    from rca_agent.ui.helpers import build_rca_request
+
+    with pytest.raises(ValueError, match=message):
+        build_rca_request(rca_state(**overrides), "AI-1")
+
+
+def test_consent_text_names_the_repos_and_every_provider_that_may_get_the_code() -> None:
+    from rca_agent.ui.helpers import consent_text
+
+    text = consent_text(["ai-supervisor", "ai-api"], ["openai", "nvidia"])
+    assert "ai-supervisor" in text and "ai-api" in text
+    assert "OpenAI" in text and "NVIDIA" in text and "if OpenAI fails" in text
+    assert "masked" in text
+    only = consent_text(["ai-supervisor"], ["openai"])
+    assert "NVIDIA" not in only and "OpenAI" in only

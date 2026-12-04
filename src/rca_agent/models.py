@@ -1,4 +1,4 @@
-"""Domain models. TicketBrief and RCAResult are used as OpenAI Structured Outputs schemas,
+"""Domain models. TicketBrief and the LLM* models are used as OpenAI Structured Outputs schemas,
 so they have no defaults (strict mode requires every field)."""
 
 from __future__ import annotations
@@ -190,20 +190,6 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-class SuspectFile(BaseModel):
-    path: str
-    reason: str
-    commit: str | None
-
-
-class RCAResult(BaseModel):
-    root_cause: str
-    evidence: list[str]
-    suspect_files: list[SuspectFile]
-    confidence: Literal["low", "medium", "high"]
-    suggested_fix: str
-
-
 # --- Trace mode: culprit analysis and the confirmation chat -----------------------------
 
 Confidence = Literal["low", "medium", "high"]
@@ -307,3 +293,93 @@ class ConfirmedCulprit(BaseModel):
     check_next: list[str]
     session_ids: list[str]
     engineer_notes: list[str]  # the engineer's own messages from the confirmation chat
+
+
+# --- Phase 3: RCA from the confirmed culprit and the repository code -------------------------
+
+MAX_HINTS_CHARS = 2000
+
+
+class RCARequest(BaseModel):
+    culprit: ConfirmedCulprit
+    digest: str = Field(max_length=100_000)  # the masked trace digest from trace analysis
+    summary: str = Field(default="", max_length=5000)
+    context: str = Field(default="", max_length=5000)
+    hints: str = Field(default="", max_length=MAX_HINTS_CHARS)  # files or functions to look at
+    allow_code_to_ai: bool = False  # the engineer agreed that code excerpts go to an AI provider
+
+
+class CodeCitation(BaseModel):
+    repo: str
+    path: str
+    start_line: int
+    end_line: int
+    quote: str  # a short exact quote from those lines ("" if none)
+
+
+class Hypothesis(BaseModel):
+    title: str
+    explanation: str
+    confidence: Confidence
+    trace_evidence: list[str]  # facts quoted from the trace, ticket or context
+    code: list[CodeCitation]
+    commits: list[str]  # commit ids from the commits that were read
+
+
+class LLMRCA(BaseModel):
+    """Structured Outputs schema for the final RCA (no defaults)."""
+
+    summary: str
+    root_cause: str
+    hypotheses: list[Hypothesis]
+    suggested_fix: str
+    not_proven: list[str]
+    next_checks: list[str]
+
+
+class CodeAction(BaseModel):
+    kind: Literal["read_file", "commits", "find_files"]
+    repo: str
+    target: str  # a file path, or a name fragment for find_files
+    start_line: int  # 0 and 0 mean the whole file
+    end_line: int
+    why: str
+
+
+class LLMCodeStep(BaseModel):
+    """Structured Outputs schema for one exploration round (no defaults)."""
+
+    enough: bool
+    actions: list[CodeAction]
+
+
+class FileRead(BaseModel):
+    repo: str
+    path: str
+    ref: str
+    start_line: int
+    end_line: int
+
+
+class CodeRepos(BaseModel):
+    source: Literal["bitbucket", "sample"]
+    repos: list[str]
+    providers: list[str]  # the AI providers the code may go to, in the order they are tried
+
+
+class RCAReport(BaseModel):
+    summary: str
+    root_cause: str
+    confidence: Confidence
+    hypotheses: list[Hypothesis]
+    suggested_fix: str
+    not_proven: list[str]
+    next_checks: list[str]
+    files_read: list[FileRead]
+    refs: list[str]  # "repo@branch@sha" for every repo read
+    related_pull_requests: list[str]
+    warnings: list[str]
+    redactions: int
+    rounds: int
+    llm: list[LLMInfo]  # who answered each AI call
+    markdown: str  # the report as Markdown, ready to paste into Jira

@@ -157,7 +157,7 @@ def test_api_end_to_end_in_dev_mode(dev_settings: Settings) -> None:
     try:
         c = TestClient(app)
         listing = c.get("/tickets").json()
-        assert listing[0]["key"] == "PAY-101"
+        assert {t["key"] for t in listing} == {"PAY-101", "AI-101"}
         assert c.get("/tickets/PAY-101").json()["comments"]
         brief = c.post("/tickets/PAY-101/brief").json()
         assert brief["problem"] and brief["evidence_needed"][0]["steps"]
