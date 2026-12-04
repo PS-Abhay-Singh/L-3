@@ -137,7 +137,7 @@ box (optional: a file or function name), a consent tick-box and **Generate RCA**
 
 ### Verified
 
-- 488 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
+- 503 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
   replaced by fakes).
 - The NVIDIA fallback is tested with fakes only. It has not been run against the real NVIDIA
   service yet: add `NVIDIA_API_KEY` to `.env` to try it.
@@ -238,6 +238,7 @@ All settings come from `.env` (or environment variables). Blank values count as 
 | `JIRA_PROJECTS` | | Comma-separated project keys, e.g. `AI` |
 | `JIRA_TODO_STATUSES` | `To Do` | Comma-separated statuses to list |
 | `JIRA_IN_PROGRESS_STATUSES` | `In Progress` | Statuses for the "In Progress, mine" list (always `assignee = currentUser()`; project, issue type and board filters still apply) |
+| `TICKET_CACHE_SECONDS` | `300` | How long Jira answers (ticket lists, a ticket with its comments) are remembered by the API, so one click is not many Jira calls. `0` turns it off. Dev mode reads local files and never caches. The sidebar button **Refresh from Jira** clears it |
 | `JIRA_ISSUE_TYPES` | any | e.g. `Bug` adds `issuetype in ("Bug")` |
 | `JIRA_ONLY_MY_TICKETS` | `false` | `true` adds `assignee = currentUser()` (the token owner) |
 | `JIRA_BOARD_ID` | unset | List issues through this board (`/rest/agile/1.0/board/<id>/issue`) |
@@ -266,6 +267,7 @@ uses a Bitbucket username plus token.
 | `GET /health` | Mode, `providers` (the AI providers in the order they are tried), `fallback_configured`, `openai_configured`, and `code_source` (`bitbucket`, `sample` or `null`) |
 | `GET /tickets` | To Do tickets (key, title, status, project) |
 | `GET /tickets/in-progress` | The caller's In Progress tickets, same shape |
+| `POST /cache/clear` | Forget remembered Jira answers (`{"cleared": true}`; `false` when nothing is cached, as in dev mode) |
 | `GET /tickets/{key}` | One ticket with description and comments |
 | `POST /tickets/{key}/brief` | The TicketBrief (problem, expected solution, facts, unknowns, evidence checklist) plus `llm` (who answered) |
 | `POST /tickets/{key}/evidence/check` | Checks pasted evidence per checklist item: verdicts, follow-up questions, `ready_for_rca` (true when at least one item is OK), `proceed_warnings`, and `llm` (who reviewed it; `null` if only the rules ran) |

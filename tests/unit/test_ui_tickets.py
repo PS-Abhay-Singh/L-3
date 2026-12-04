@@ -158,3 +158,19 @@ def test_the_progress_strip_moves_on_with_the_flow(api: Api) -> None:
     at.run()
     html = " ".join(m.value for m in at.markdown)
     assert html.count("step done") == 3 and html.count("step current") == 1
+
+
+def test_refresh_clears_the_server_cache_and_reloads_the_lists(api: Api) -> None:
+    api.routes[("POST", "/cache/clear")] = {"cleared": True}
+    at = start()
+    refresh = next(b for b in at.sidebar.button if b.label == "Refresh from Jira")
+    refresh.click().run()
+    assert not at.exception
+    assert [p for p, _ in api.posts] == ["/cache/clear"]
+    assert any("Refreshed" in t.value for t in at.toast)
+
+
+def test_a_failed_refresh_is_shown_and_the_page_stays(api: Api) -> None:
+    at = start()  # the fake has no /cache/clear route (an older API): it raises
+    next(b for b in at.sidebar.button if b.label == "Refresh from Jira").click().run()
+    assert not at.exception and at.error

@@ -116,6 +116,16 @@ async def list_in_progress_tickets(
         raise HTTPException(502, f"Jira request failed: {exc}") from exc
 
 
+@app.post("/cache/clear")
+async def clear_ticket_cache(source: TicketSource = Depends(get_ticket_source)) -> dict[str, bool]:
+    """Forget remembered Jira answers so the next request asks Jira again."""
+    clear = getattr(source, "clear", None)
+    if clear is None:
+        return {"cleared": False}  # dev mode reads local files: nothing is cached
+    clear()
+    return {"cleared": True}
+
+
 @app.get("/tickets/{key}", response_model=Ticket)
 async def get_ticket(key: str, source: TicketSource = Depends(get_ticket_source)) -> Ticket:
     try:

@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     rca_max_rounds: int = 2  # exploration rounds before the final answer
 
     rca_api_url: str = "http://localhost:8000"
+
+    # Jira answers (ticket lists, ticket + comments) are kept this long; 0 turns the cache off.
+    ticket_cache_seconds: int = Field(default=300, ge=0)
 
     # gpt-4o-mini has a limited context window: cap what we send.
     max_description_chars: int = 6000

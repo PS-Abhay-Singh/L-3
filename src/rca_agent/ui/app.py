@@ -635,6 +635,18 @@ with st.sidebar:
     choice = st.selectbox("Ticket", list(labels), key=f"ticket_pick_{which}")
     key = labels[choice]
     analyze = st.button("Analyze ticket", type="primary", use_container_width=True)
+    if st.button(
+        "Refresh from Jira",
+        use_container_width=True,
+        help="Jira answers are remembered for a few minutes. Click to fetch them again now.",
+    ):
+        try:
+            api("POST", "/cache/clear")
+        except Exception as exc:  # noqa: BLE001
+            show_error(exc)
+        else:
+            st.toast("Refreshed: the next load asks Jira again", icon="🔄")
+            st.rerun()
 
 if st.session_state.get("brief_key") != key:
     st.session_state.pop("brief", None)

@@ -6,6 +6,8 @@ Only GET requests are ever issued. The API token needs no write scopes.
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -252,7 +254,74 @@ class SampleTicketSource:
         raise TicketNotFoundError(key)
 
 
+class CachedTicketSource:
+    """Remembers Jira's answers for a while so one click does not mean many Jira calls.
+
+    Ticket lists and single tickets (with comments) are kept for `ttl_seconds`; errors are never
+    kept. Callers get copies, so changing a result cannot change what is remembered.
+    """
+
+    def __init__(
+        self,
+        inner: TicketSource,
+        *,
+        ttl_seconds: float,
+        max_tickets: int = 200,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._inner = inner
+        self._ttl = ttl_seconds
+        self._max = max_tickets
+        self._clock = clock
+        self._tickets: dict[str, tuple[float, Ticket]] = {}
+        self._lists: dict[str, tuple[float, list[TicketSummary]]] = {}
+
+    def _fresh(self, stored_at: float) -> bool:
+        return self._clock() - stored_at < self._ttl
+
+    async def _list(
+        self, name: str, fetch: Callable[[], Awaitable[list[TicketSummary]]]
+    ) -> list[TicketSummary]:
+        hit = self._lists.get(name)
+        if hit and self._fresh(hit[0]):
+            return [t.model_copy() for t in hit[1]]
+        result = await fetch()
+        if self._ttl > 0:
+            self._lists[name] = (self._clock(), [t.model_copy() for t in result])
+        return result
+
+    async def list_todo_tickets(self) -> list[TicketSummary]:
+        return await self._list("todo", self._inner.list_todo_tickets)
+
+    async def list_in_progress_tickets(self) -> list[TicketSummary]:
+        return await self._list("in_progress", self._inner.list_in_progress_tickets)
+
+    async def get_ticket(self, key: str) -> Ticket:
+        hit = self._tickets.get(key)
+        if hit and self._fresh(hit[0]):
+            return hit[1].model_copy(deep=True)
+        ticket = await self._inner.get_ticket(key)
+        if self._ttl > 0:
+            self._tickets.pop(key, None)
+            while len(self._tickets) >= self._max:
+                del self._tickets[next(iter(self._tickets))]  # drop the oldest
+            self._tickets[key] = (self._clock(), ticket.model_copy(deep=True))
+        return ticket
+
+    def clear(self) -> None:
+        self._tickets.clear()
+        self._lists.clear()
+
+    async def aclose(self) -> None:
+        close = getattr(self._inner, "aclose", None)
+        if close:
+            await close()
+
+
 def build_ticket_source(settings: Settings) -> TicketSource:
     if settings.dev_mode:
-        return SampleTicketSource(settings.sample_tickets_dir)
-    return JiraClient(settings)
+        return SampleTicketSource(settings.sample_tickets_dir)  # files are free: no cache
+    jira = JiraClient(settings)
+    if settings.ticket_cache_seconds <= 0:
+        return jira
+    return CachedTicketSource(jira, ttl_seconds=settings.ticket_cache_seconds)
