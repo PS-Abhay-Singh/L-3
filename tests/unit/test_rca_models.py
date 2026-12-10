@@ -95,3 +95,10 @@ def test_code_limits_have_defaults() -> None:
     assert s.max_code_file_bytes == 200_000 and s.max_code_listing == 3000
     assert s.rca_max_rounds == 2 and s.bitbucket_timeout_seconds == 15
     assert s.sample_repos_dir.name == "sample_repos"
+
+
+def test_request_branch_defaults_to_none_and_is_bounded() -> None:
+    assert RCARequest(culprit=CULPRIT, digest="d").branch == ""
+    assert RCARequest(culprit=CULPRIT, digest="d", branch="backup/prod/from-2026-11-18").branch
+    with pytest.raises(ValidationError):
+        RCARequest(culprit=CULPRIT, digest="d", branch="x" * 201)

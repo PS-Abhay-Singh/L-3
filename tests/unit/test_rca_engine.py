@@ -402,3 +402,25 @@ async def test_each_calls_fallback_is_reported() -> None:
     ).generate(TICKET, request())
     assert [i.provider for i in report.llm] == ["nvidia", "nvidia"]
     assert all(i.fallback_used for i in report.llm)
+
+
+async def test_the_requested_branch_is_what_the_rca_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The branch in the request (not the default branch) reaches the code retrieval."""
+    seen: dict[str, Any] = {}
+
+    async def fake_gather(*args: Any, **kwargs: Any) -> Any:
+        seen["branch"] = kwargs.get("branch")
+        raise CodeSourceError("stop here")
+
+    monkeypatch.setattr("rca_agent.agent.rca.gather", fake_gather)
+    engine = RCAEngine(
+        SETTINGS,
+        source=LocalSampleCodeSource(SAMPLE_REPOS),
+        chain=ProviderChain([Scripted("openai", [])]),
+    )
+    with pytest.raises(CodeSourceError):
+        await engine.generate(TICKET, request(branch="backup/prod/from-2026-11-18"))
+    assert seen["branch"] == "backup/prod/from-2026-11-18"
+    with pytest.raises(CodeSourceError):
+        await engine.generate(TICKET, request())
+    assert seen["branch"] is None  # an empty box means "use the setting or the default branch"

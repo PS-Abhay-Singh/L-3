@@ -316,6 +316,9 @@ class RCARequest(BaseModel):
     context: str = Field(default="", max_length=5000)
     hints: str = Field(default="", max_length=MAX_HINTS_CHARS)  # files or functions to look at
     allow_code_to_ai: bool = False  # the engineer agreed that code excerpts go to an AI provider
+    branch: str = Field(
+        default="", max_length=200
+    )  # working branch; blank = the setting or default
 
 
 class CodeCitation(BaseModel):
@@ -392,3 +395,81 @@ class RCAReport(BaseModel):
     rounds: int
     llm: list[LLMInfo]  # who answered each AI call
     markdown: str  # the report as Markdown, ready to paste into Jira
+
+
+# --- Code-grounded ticket brief: the brief written from the working branch's code --------------
+
+
+class BriefRequest(BaseModel):
+    """Optional body of the brief endpoint. No body (or use_code false) is the ticket-only brief."""
+
+    use_code: bool = False
+    allow_code_to_ai: bool = False  # the engineer agreed that code excerpts go to an AI provider
+    branch: str = Field(default="", max_length=200)  # blank = CODE_BRANCH / REPO_BRANCH_MAP
+    hints: str = Field(default="", max_length=MAX_HINTS_CHARS)  # files or functions to look at
+
+
+class CodeFact(BaseModel):
+    statement: str  # what the code does, in simple words
+    code: list[CodeCitation]
+
+
+class LLMEvidenceItem(BaseModel):
+    """One evidence request for the code-grounded brief (Structured Outputs: no defaults)."""
+
+    item: str
+    why: str
+    steps: list[str]
+    search_for: list[str]  # literal log messages, step names, ids or keys found in the code
+    code: list[CodeCitation]  # where in the code that text is produced
+
+
+class LLMCodeBrief(BaseModel):
+    """Structured Outputs schema for the final code-grounded brief (no defaults)."""
+
+    problem: str
+    expected_solution: str
+    known_facts: list[str]  # stated in the ticket or comments
+    code_facts: list[CodeFact]  # stated by the code, each with citations
+    unknowns: list[str]
+    evidence_needed: list[LLMEvidenceItem]
+
+
+class EvidenceRefs(BaseModel):
+    """The checked code references of one evidence item (matched to it by `item`)."""
+
+    item: str
+    search_for: list[str] = Field(default_factory=list)
+    code: list[CodeCitation] = Field(default_factory=list)
+
+
+class CodeBriefResponse(TicketBriefResponse):
+    """What the brief endpoint returns: the brief, which AI wrote it and what it was based on."""
+
+    mode: Literal["ticket_only", "code"] = "ticket_only"
+    refs: list[str] = Field(default_factory=list)  # "repo@branch@sha" for every repo read
+    files_read: list[FileRead] = Field(default_factory=list)
+    code_facts: list[CodeFact] = Field(default_factory=list)
+    evidence_refs: list[EvidenceRefs] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    redactions: int = 0
+    rounds: int = 0
+
+
+class BranchChoice(BaseModel):
+    name: str
+    commit: str  # "" when unknown
+    date: str  # "" when unknown
+
+
+class RepoBranches(BaseModel):
+    repo: str
+    branches: list[BranchChoice]
+    selected: BranchChoice | None = None  # the branch asked for, if this repo has it
+    error: str = ""  # why the repo could not be listed
+
+
+class CodeBranches(BaseModel):
+    source: Literal["bitbucket", "sample"]
+    default_branch: str  # CODE_BRANCH from the settings ("" = each repo's default branch)
+    repos: list[RepoBranches]

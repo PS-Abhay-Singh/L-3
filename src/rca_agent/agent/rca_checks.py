@@ -33,7 +33,7 @@ def check_report(
     for hypothesis in ai.hypotheses[:MAX_HYPOTHESES]:
         code: list[CodeCitation] = []
         for citation in hypothesis.code:
-            problem = _citation_problem(citation, retrieval)
+            problem = citation_problem(citation, retrieval)
             if problem:
                 warnings.append(
                     f"Dropped the citation {citation.repo}/{citation.path}:"
@@ -82,7 +82,7 @@ def check_report(
     return checked, warnings, checked[0].confidence if checked else "low"
 
 
-def _citation_problem(citation: CodeCitation, retrieval: Retrieval) -> str | None:
+def citation_problem(citation: CodeCitation, retrieval: Retrieval) -> str | None:
     store = retrieval.store
     if store.get(citation.repo, citation.path) is None:
         return "that file was not read"

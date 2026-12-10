@@ -14,7 +14,12 @@ from dataclasses import dataclass, field
 
 from rca_agent.agent.redaction import MASK
 from rca_agent.config import Settings
-from rca_agent.integrations.code_source import CodeSource, CodeSourceError, CommitInfo
+from rca_agent.integrations.code_source import (
+    CodeSource,
+    CodeSourceError,
+    CommitInfo,
+    branch_for,
+)
 from rca_agent.models import ConfirmedCulprit
 
 MAX_FETCH = 12  # files fetched before their contents are scored
@@ -214,6 +219,7 @@ class Retrieval:
     tree: dict[str, list[str]] = field(default_factory=dict)  # repo -> code paths
     refs: dict[str, str] = field(default_factory=dict)  # repo -> branch read
     heads: dict[str, str | None] = field(default_factory=dict)  # repo -> head commit
+    pinned: dict[str, str] = field(default_factory=dict)  # repo -> commit every read uses
     truncated: list[str] = field(default_factory=list)  # repos whose listing was cut
     excerpts: dict[tuple[str, str], list[Excerpt]] = field(default_factory=dict)
     commits: dict[tuple[str, str], list[CommitInfo]] = field(default_factory=dict)
@@ -221,6 +227,11 @@ class Retrieval:
     warnings: list[str] = field(default_factory=list)  # repositories that had to be skipped
     # The line ranges of each file the AI has been shown; only these can be cited.
     sent: dict[tuple[str, str], list[tuple[int, int]]] = field(default_factory=dict)
+
+    def read_ref(self, repo: str) -> str:
+        """What to pass to the code source when reading `repo`: the pinned commit if there is
+        one (so a push during the run cannot change what was read), else the branch name."""
+        return self.pinned.get(repo) or self.refs[repo]
 
     def add_excerpt(self, repo: str, path: str, excerpt: Excerpt) -> None:
         self.excerpts.setdefault((repo, path), []).append(excerpt)
@@ -236,22 +247,34 @@ async def gather(
     keywords: dict[str, int],
     ticket_key: str,
     settings: Settings,
+    branch: str | None = None,
 ) -> Retrieval:
-    """List the repos, fetch the best-matching files and prepare excerpts, commits and PRs."""
+    """List the repos, fetch the best-matching files and prepare excerpts, commits and PRs.
+
+    With a branch (from the request, REPO_BRANCH_MAP or CODE_BRANCH) each repo is read at the
+    commit that branch points to now; a repo without the branch is skipped, never read at another
+    branch. With none, each repo's default branch is read.
+    """
     result = Retrieval()
     candidates: list[tuple[int, str, str]] = []
     failures: list[CodeSourceError] = []
     for repo in repos:
         try:
-            ref = await source.default_ref(repo)
-            head = await source.head_commit(repo, ref)
-            paths, truncated = await source.list_files(repo, ref)
+            wanted = branch_for(settings, repo, branch)
+            if wanted:
+                ref, head = await source.resolve_ref(repo, wanted)
+            else:
+                ref = await source.default_ref(repo)
+                head = await source.head_commit(repo, ref)
+            paths, truncated = await source.list_files(repo, head or ref)
         except CodeSourceError as exc:
             failures.append(exc)
             result.warnings.append(f"The repository '{repo}' was skipped: {exc}")
             continue
         result.refs[repo] = ref
         result.heads[repo] = head
+        if wanted and head:
+            result.pinned[repo] = head
         result.tree[repo] = paths
         if truncated:
             result.truncated.append(repo)
@@ -271,7 +294,7 @@ async def gather(
     async def fetch(repo: str, path: str) -> str | None:
         async with gate:
             try:
-                return await source.read_file(repo, path, result.refs[repo])
+                return await source.read_file(repo, path, result.read_ref(repo))
             except (CodeSourceError, OSError):
                 return None
 
@@ -294,7 +317,7 @@ async def gather(
             result.add_excerpt(repo, path, excerpt)
         try:
             result.commits[(repo, path)] = await source.recent_commits(
-                repo, result.refs[repo], path, COMMITS_PER_FILE
+                repo, result.read_ref(repo), path, COMMITS_PER_FILE
             )
         except CodeSourceError:
             result.commits[(repo, path)] = []

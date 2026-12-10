@@ -10,34 +10,27 @@ commit the model made up is dropped, and confidence is capped by what is really 
 from __future__ import annotations
 
 import logging
-import re
 
 from openai import AsyncOpenAI
 
-from rca_agent.agent.prompts import (
-    RCA_EXPLORE_SYSTEM,
-    RCA_FINAL_SYSTEM,
-    _neutralise,
-    format_ticket_for_prompt,
+from rca_agent.agent.code_context import (
+    MAX_ACTIONS_PER_ROUND,
+    CodeContext,
+    apply_actions,
+    merge_ranges,
 )
+from rca_agent.agent.prompts import RCA_EXPLORE_SYSTEM, RCA_FINAL_SYSTEM, format_ticket_for_prompt
 from rca_agent.agent.rca_checks import check_report
 from rca_agent.agent.rca_markdown import render_markdown
-from rca_agent.agent.rca_retrieval import (
-    Retrieval,
-    excerpt_range,
-    extract_keywords,
-    gather,
-)
-from rca_agent.agent.redaction import redact, redact_code
+from rca_agent.agent.rca_retrieval import Retrieval, extract_keywords, gather
 from rca_agent.agent.trace_analysis import _data_block
 from rca_agent.config import Settings
-from rca_agent.integrations.code_source import CodeSource, CodeSourceError, build_code_source
+from rca_agent.integrations.code_source import CodeSource, build_code_source
 from rca_agent.llm import AnalysisError, ProviderChain, build_chain
 from rca_agent.llm.chain import NO_PROVIDER_MESSAGE
 from rca_agent.llm.models import LLMInfo
 from rca_agent.models import (
     LLMRCA,
-    CodeAction,
     Confidence,
     FileRead,
     LLMCodeStep,
@@ -48,10 +41,6 @@ from rca_agent.models import (
 from rca_agent.textutil import trim_middle
 
 log = logging.getLogger(__name__)
-
-MAX_ACTIONS_PER_ROUND = 4
-MAX_FOUND_PATHS = 20
-LISTING_CHARS = 4000
 
 
 class RCAInputError(Exception):
@@ -92,7 +81,14 @@ class RCAEngine:
             raise AnalysisError(NO_PROVIDER_MESSAGE)
 
         keywords = extract_keywords(request.culprit, request.digest, request.hints)
-        retrieval = await gather(source, repos, keywords, ticket.key, self._settings)
+        retrieval = await gather(
+            source,
+            repos,
+            keywords,
+            ticket.key,
+            self._settings,
+            branch=request.branch.strip() or None,
+        )
         prompts = _Prompts(self._settings, ticket, request, retrieval)
         warnings = [
             f"The file list of '{repo}' was cut at {self._settings.max_code_listing} files, so "
@@ -121,8 +117,14 @@ class RCAEngine:
             infos.append(result.info)
             if result.parsed.enough:
                 break
-            applied = await self._apply(
-                result.parsed.actions, source, repos, retrieval, found, warnings
+            applied = await apply_actions(
+                result.parsed.actions,
+                source,
+                repos,
+                retrieval,
+                found,
+                warnings,
+                self._settings.max_code_total_chars,
             )
             if not applied:
                 break
@@ -189,7 +191,7 @@ class RCAEngine:
                 end_line=end,
             )
             for (repo, path), ranges in sorted(retrieval.sent.items())
-            for start, end in _merge_ranges(ranges)
+            for start, end in merge_ranges(ranges)
         ]
         refs = [
             f"{repo}@{ref}@{(retrieval.heads.get(repo) or 'unknown')[:7]}"
@@ -208,87 +210,6 @@ class RCAEngine:
         )
         return done.model_copy(update={"markdown": render_markdown(done)})
 
-    async def _apply(
-        self,
-        actions: list[CodeAction],
-        source: CodeSource,
-        repos: list[str],
-        retrieval: Retrieval,
-        found: list[str],
-        warnings: list[str],
-    ) -> int:
-        """Run the AI's requests that are valid. Returns how many changed what the AI can see."""
-        if len(actions) > MAX_ACTIONS_PER_ROUND:
-            warnings.append(f"Only the first {MAX_ACTIONS_PER_ROUND} requested actions were used.")
-        applied = 0
-        for action in actions[:MAX_ACTIONS_PER_ROUND]:
-            repo, target = action.repo, action.target
-            if repo not in repos:
-                warnings.append(
-                    f"A request for '{target}' in '{repo}' was ignored: that repository is not "
-                    "mapped for this project."
-                )
-                continue
-            tree = retrieval.tree.get(repo, [])
-            ref = retrieval.refs[repo]
-            if action.kind == "find_files":
-                fragment = target.strip().lower()
-                if fragment:
-                    matches = [p for p in tree if fragment in p.lower()][:MAX_FOUND_PATHS]
-                    found.append(
-                        f"{repo}: {', '.join(matches) or f'(no path contains {fragment})'}"
-                    )
-                    applied += 1
-            elif target not in tree:
-                warnings.append(
-                    f"A request for '{target}' in '{repo}' was ignored: it is not in the file "
-                    "listing."
-                )
-            elif action.kind == "commits":
-                try:
-                    commits = await source.recent_commits(repo, ref, target, 5)
-                except CodeSourceError:
-                    commits = []
-                retrieval.commits[(repo, target)] = commits
-                applied += 1
-            else:
-                applied += await self._read(action, source, retrieval, warnings)
-        return applied
-
-    async def _read(
-        self,
-        action: CodeAction,
-        source: CodeSource,
-        retrieval: Retrieval,
-        warnings: list[str],
-    ) -> int:
-        repo, path = action.repo, action.target
-        remaining = self._settings.max_code_total_chars - retrieval.code_chars()
-        if remaining <= 0:
-            warnings.append(f"The code limit was reached, so '{path}' was not read.")
-            return 0
-        text = retrieval.store.get(repo, path)
-        if text is None:
-            try:
-                text = await source.read_file(repo, path, retrieval.refs[repo])
-            except CodeSourceError:
-                text = None
-            if text is None:
-                warnings.append(f"'{repo}/{path}' could not be read (too big, binary or missing).")
-                return 0
-            retrieval.store.add(repo, path, retrieval.refs[repo], text)
-        excerpt = excerpt_range(text, action.start_line, action.end_line, remaining)
-        if excerpt is None:
-            warnings.append(f"'{repo}/{path}' did not fit in the code limit.")
-            return 0
-        if any(
-            low <= excerpt.start and excerpt.end <= high
-            for low, high in retrieval.sent.get((repo, path), [])
-        ):
-            return 0  # the AI has already seen those lines
-        retrieval.add_excerpt(repo, path, excerpt)
-        return 1
-
 
 # Only these may back a claim about the trace: what the AI itself wrote earlier cannot.
 _GROUNDING_KINDS = {"ticket", "engineer context", "hints", "langfuse traces"}
@@ -300,9 +221,7 @@ class _Prompts:
     def __init__(
         self, settings: Settings, ticket: Ticket, request: RCARequest, retrieval: Retrieval
     ) -> None:
-        self.redactions = 0
-        self._retrieval = retrieval
-        self._cache: dict[tuple[object, ...], tuple[str, str]] = {}
+        self._context = CodeContext(retrieval)
         culprit = request.culprit
         notes = "\n".join(f"- {note}" for note in culprit.engineer_notes) or "(none)"
         pieces = {
@@ -321,91 +240,21 @@ class _Prompts:
         blocks: list[str] = []
         grounding: list[str] = []
         for kind, text in pieces.items():
-            masked = self._mask(("static", kind), text)
+            masked = self._context.mask(("static", kind), text)
             blocks.append(_data_block(kind, masked))
             if kind in _GROUNDING_KINDS:
                 grounding.append(masked)
         # The engineer's own words count as grounding; the AI-written 'why' and summary do not.
-        grounding.append(self._mask(("static", "notes"), notes, count=False))
+        grounding.append(self._context.mask(("static", "notes"), notes, count=False))
         self.static = "\n\n".join(blocks)
         self.trace_text = "\n".join(grounding)
 
+    @property
+    def redactions(self) -> int:
+        return self._context.redactions
+
     def message(self, found: list[str], instruction: str) -> str:
-        retrieval = self._retrieval
-        code: list[str] = []
-        for (repo, path), excerpts in retrieval.excerpts.items():
-            ref = retrieval.refs.get(repo, "")
-            for e in excerpts:
-                header = f'kind="code" repo="{_clean(repo)}" path="{_clean(path)}"'
-                masked = self._mask(("code", repo, path, e.start, e.end), e.text, code=True)
-                code.append(
-                    f'<evidence {header} ref="{_clean(ref)}" lines="{e.start}-{e.end}">\n'
-                    f"{_neutralise(masked)}\n</evidence>"
-                )
-        history = [
-            f"{repo}/{path}: {c.sha[:12]} {c.date[:10]} {c.author} - {c.message}"
-            for (repo, path), commits in retrieval.commits.items()
-            for c in commits
-        ]
-        parts = [
-            self.static,
-            "Code read so far:\n" + ("\n".join(code) if code else "(nothing matched yet)"),
-        ]
-        if history:
-            parts.append(
-                _data_block(
-                    "commit history", self._mask(("history", len(history)), "\n".join(history))
-                )
-            )
-        if retrieval.pull_requests:
-            parts.append(
-                _data_block(
-                    "pull requests", self._mask(("prs",), "\n".join(retrieval.pull_requests))
-                )
-            )
-        if found:
-            parts.append(
-                _data_block(
-                    "find_files results", self._mask(("found", len(found)), "\n".join(found))
-                )
-            )
-        parts.append(_data_block("file listing", self._listing()))
-        parts.append(instruction)
-        return "\n\n".join(parts)
-
-    def _listing(self) -> str:
-        lines = []
-        for repo, paths in self._retrieval.tree.items():
-            cut = " (list was cut)" if repo in self._retrieval.truncated else ""
-            lines.append(f"{repo}{cut}:\n" + "\n".join(f"  {p}" for p in paths))
-        return self._mask(("listing",), trim_middle("\n".join(lines), LISTING_CHARS), count=False)
-
-    def _mask(
-        self, key: tuple[object, ...], text: str, *, count: bool = True, code: bool = False
-    ) -> str:
-        """Mask `text`. The same `key` is only counted the first time (it is resent each round)."""
-        if key in self._cache and self._cache[key][0] == text:
-            return self._cache[key][1]
-        masked, hits = (redact_code if code else redact)(text)
-        if count and key not in self._cache:
-            self.redactions += hits
-        self._cache[key] = (text, masked)
-        return masked
-
-
-def _clean(value: str) -> str:
-    """Keep an attribute value from closing the tag or the quote."""
-    return re.sub(r"[<>\"\r\n]+", "'", value)
-
-
-def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(ranges):
-        if merged and start <= merged[-1][1] + 1:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
+        return "\n\n".join([self.static, *self._context.parts(found), instruction])
 
 
 def _not_found(repos: list[str]) -> RCAReport:

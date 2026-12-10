@@ -11,6 +11,7 @@ import httpx
 
 from rca_agent.config import Settings
 from rca_agent.integrations.code_source import (
+    BranchInfo,
     CodeSourceError,
     CommitInfo,
     decode_code,
@@ -64,6 +65,44 @@ class BitbucketClient:
         if isinstance(values, list) and values and isinstance(values[0], dict):
             return str(values[0].get("hash") or "") or None
         return None
+
+    async def resolve_ref(self, repo: str, branch: str) -> tuple[str, str | None]:
+        """The commit a branch (or a commit id) points to now; every later read uses that commit."""
+        name = branch.strip()
+        if not name:
+            raise CodeSourceError("No branch was given.")
+        # The name goes in a query value, where slashes (backup/prod/...) are safe.
+        response = await self._get(
+            f"{self._repo_path(repo)}/commits", {"include": name, "pagelen": 1}, missing_ok=True
+        )
+        values = _json(response).get("values") if response is not None else None
+        first = values[0] if isinstance(values, list) and values else None
+        commit = str(first.get("hash") or "") if isinstance(first, dict) else ""
+        if not commit:
+            raise CodeSourceError(
+                f"Branch '{name}' was not found in repository '{repo}' (workspace "
+                f"'{self._workspace}'). Check the name, or pick another branch."
+            )
+        return name, commit
+
+    async def list_branches(self, repo: str, query: str, limit: int) -> list[BranchInfo]:
+        params: dict[str, Any] = {"pagelen": max(1, min(limit, _PAGE_SIZE)), "sort": "-target.date"}
+        text = query.replace('"', "").replace("\\", "").strip()  # nothing that can end the quote
+        if text:
+            params["q"] = f'name ~ "{text}"'
+        data = _json(await self._get(f"{self._repo_path(repo)}/refs/branches", params))
+        found: list[BranchInfo] = []
+        for value in data.get("values", []):
+            if not isinstance(value, dict) or not value.get("name"):
+                continue
+            target = value.get("target")
+            target = target if isinstance(target, dict) else {}
+            found.append(
+                BranchInfo(
+                    str(value["name"]), str(target.get("hash") or ""), str(target.get("date") or "")
+                )
+            )
+        return found
 
     async def list_files(self, repo: str, ref: str) -> tuple[list[str], bool]:
         url: str = f"{self._repo_path(repo)}/src/{_ref(ref)}/"

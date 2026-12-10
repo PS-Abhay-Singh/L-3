@@ -260,7 +260,7 @@ def build_rca_request(state: _State, key: str) -> dict[str, Any]:
     hints = (state.get(f"rca_hints_{key}") or "").strip()
     if len(hints) > MAX_HINTS_CHARS:
         raise ValueError(f"Keep the hints under {MAX_HINTS_CHARS} characters.")
-    return {
+    body: dict[str, Any] = {
         "culprit": culprit,
         "digest": analysis["digest"],
         "summary": analysis["summary"],
@@ -268,6 +268,68 @@ def build_rca_request(state: _State, key: str) -> dict[str, Any]:
         "hints": hints,
         "allow_code_to_ai": True,
     }
+    branch = (state.get("code_branch") or "").strip()
+    if branch:
+        body["branch"] = branch  # the RCA reads the same branch as the brief
+    return body
+
+
+def build_brief_request(state: _State, key: str) -> dict[str, Any] | None:
+    """The body for /brief, or None for the ticket-only brief. Raises ValueError for the user."""
+    if not state.get("use_code"):
+        return None
+    if not state.get(f"brief_consent_{key}"):
+        raise ValueError(
+            "Tick the box to allow code excerpts to be sent to an AI provider, "
+            "or untick 'Use the code' for a ticket-only brief."
+        )
+    hints = (state.get(f"brief_hints_{key}") or "").strip()
+    if len(hints) > MAX_HINTS_CHARS:
+        raise ValueError(f"Keep the hints under {MAX_HINTS_CHARS} characters.")
+    return {
+        "use_code": True,
+        "allow_code_to_ai": True,
+        "branch": (state.get("code_branch") or "").strip(),
+        "hints": hints,
+    }
+
+
+def branch_options(listing: dict[str, Any]) -> list[str]:
+    """Branch names for the picker: the configured default first, then each repo's, no repeats."""
+    names: list[str] = []
+    default = (listing.get("default_branch") or "").strip()
+    if default:
+        names.append(default)
+    for repo in listing.get("repos", []):
+        for branch in repo.get("branches", []):
+            if branch["name"] not in names:
+                names.append(branch["name"])
+    return names
+
+
+def branch_status_lines(status: dict[str, Any], branch: str) -> list[str]:
+    """One line per repository: has the branch (and its commit), lacks it, or could not be read."""
+    if not branch:
+        return ["Each repository's default branch will be read."]
+    lines: list[str] = []
+    for repo in status.get("repos", []):
+        name = repo["repo"]
+        selected = repo.get("selected")
+        if repo.get("error"):
+            lines.append(f"❌ {name}: {repo['error']}")
+        elif selected:
+            commit = (selected.get("commit") or "")[:7] or "commit unknown"
+            lines.append(f"✅ {name}: {commit}")
+        else:
+            lines.append(f"⚠️ {name}: this branch is not in this repository, so it is skipped.")
+    return lines
+
+
+def citation_label(citation: dict[str, Any]) -> str:
+    """`repo/path:12-18` (or `:12` for one line)."""
+    start, end = citation["start_line"], citation["end_line"]
+    span = f"{start}" if start == end else f"{start}-{end}"
+    return f"{citation['repo']}/{citation['path']}:{span}"
 
 
 # --- ticket lists and the progress strip --------------------------------------------------

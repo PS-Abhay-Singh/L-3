@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import streamlit as st
@@ -14,10 +15,14 @@ from rca_agent.ui.helpers import (
     RCA_TIMEOUT_SECONDS,
     UI_TIMEOUT_SECONDS,
     WINDOW_HINT,
+    branch_options,
+    branch_status_lines,
+    build_brief_request,
     build_chat_request,
     build_confirmed_culprit,
     build_rca_request,
     build_trace_request,
+    citation_label,
     collect_evidence,
     consent_text,
     filter_tickets,
@@ -61,6 +66,85 @@ def api(method: str, path: str, payload: Any = None, timeout: float = UI_TIMEOUT
     resp = httpx.request(method, f"{API_URL}{path}", json=payload, timeout=timeout)
     resp.raise_for_status()
     return resp.json()
+
+
+def fetch_branches(key: str, branch: str = "") -> dict[str, Any]:
+    """The branch list (or, with `branch`, which repos have it). Remembered for this session so a
+    page rerun does not ask Bitbucket again; "Reload branches" forgets them."""
+    cache: dict[tuple[str, str], dict[str, Any]] = st.session_state.setdefault("branch_cache", {})
+    if (key, branch) not in cache:
+        query = f"?branch={quote(branch, safe='')}" if branch else ""
+        cache[(key, branch)] = api("GET", f"/tickets/{key}/code-branches{query}")
+    return cache[(key, branch)]
+
+
+def render_code_panel(key: str, providers: list[str]) -> None:
+    """Sidebar: use the code or not, which branch, who may receive the code, and hints."""
+    st.markdown("**Code (working branch)**")
+    st.checkbox(
+        "Use the code to write the brief",
+        value=True,
+        key="use_code",
+        help="Reads the branch below, so the problem, expected solution and evidence checklist "
+        "come from what the code does. Untick for a brief from the ticket text alone.",
+    )
+    if not st.session_state.get("use_code"):
+        st.caption("Ticket-only brief: it will not be checked against the code.")
+        return
+    try:
+        listing = fetch_branches(key)
+    except Exception as exc:  # noqa: BLE001
+        show_error(exc)
+        return
+    options = branch_options(listing)
+    default = listing.get("default_branch") or ""
+    st.selectbox(
+        "Code branch",
+        options,
+        index=options.index(default) if default in options else None,
+        accept_new_options=True,
+        placeholder="Pick or type a branch (blank = default branch)",
+        key="code_branch",
+        help="Type to filter, or type a full branch name. Every file is read at that "
+        "branch's latest commit, and the RCA reads the same branch.",
+    )
+    branch = (st.session_state.get("code_branch") or "").strip()
+    try:
+        for line in branch_status_lines(fetch_branches(key, branch) if branch else listing, branch):
+            st.caption(line)
+    except Exception as exc:  # noqa: BLE001
+        show_error(exc)
+    if st.button("Reload branches", use_container_width=True):
+        st.session_state.pop("branch_cache", None)
+        st.rerun()
+    repos = [r["repo"] for r in listing["repos"]]
+    st.text_area(
+        "Hints (optional: a file, function or log message from the ticket)",
+        height=70,
+        key=f"brief_hints_{key}",
+    )
+    st.checkbox(consent_text(repos, providers), key=f"brief_consent_{key}")
+
+
+def render_brief_basis(brief: dict[str, Any]) -> None:
+    """What the brief is based on: the code (branch and commit) or only the ticket text."""
+    if brief.get("mode") == "code":
+        refs = ", ".join(f"`{ref}`" for ref in brief.get("refs", []))
+        st.success(f"Based on the code: {refs}")
+        files = brief.get("files_read", [])
+        with st.expander(f"Files read ({len(files)})"):
+            for f in files:
+                st.markdown(f"- `{f['repo']}/{f['path']}` lines {f['start_line']}-{f['end_line']}")
+    else:
+        st.warning(
+            "Not checked against the code: this brief comes from the ticket text only. "
+            "Tick 'Use the code' in the sidebar to ground it in the working branch."
+        )
+    warnings = brief.get("warnings", [])
+    if warnings:
+        with st.expander(f"Warnings ({len(warnings)})"):
+            for warning in warnings:
+                st.markdown(f"- {warning}")
 
 
 def render_evidence_result(result: dict[str, Any]) -> None:
@@ -469,11 +553,17 @@ def render_checklist_mode(key: str) -> None:
         st.info("Pick a ticket and click **Analyze ticket**.")
         return
     show_llm_caption(brief.get("llm"))
+    render_brief_basis(brief)
     with st.container(border=True):
         st.subheader("1. The problem, in simple words")
         st.write(brief["problem"])
         st.subheader("2. Expected solution")
         st.write(brief["expected_solution"])
+        if brief.get("code_facts"):
+            st.markdown("**What the code does**")
+            for fact in brief["code_facts"]:
+                where = ", ".join(f"`{citation_label(c)}`" for c in fact["code"])
+                st.markdown(f"- {fact['statement']} ({where})")
         c1, c2 = st.columns(2)
         with c1:
             st.markdown("**Known from the ticket**")
@@ -484,11 +574,21 @@ def render_checklist_mode(key: str) -> None:
             for u in brief["unknowns"]:
                 st.markdown(f"- {u}")
         st.subheader("3. Evidence needed for RCA")
+        refs_by_item = {r["item"]: r for r in brief.get("evidence_refs", [])}
         for i, e in enumerate(brief["evidence_needed"], start=1):
             with st.expander(f"{i}. {e['item']}", expanded=(i == 1)):
                 st.caption(e["why"])
                 for n, step in enumerate(e["steps"], start=1):
                     st.markdown(f"{n}. {step}")
+                found = refs_by_item.get(e["item"], {})
+                if found.get("search_for"):
+                    st.markdown("**Search for (taken from the code):**")
+                    for term in found["search_for"]:
+                        st.code(term, language=None)
+                if found.get("code"):
+                    st.caption(
+                        "Produced at: " + ", ".join(citation_label(c) for c in found["code"])
+                    )
 
     with st.container(border=True):
         st.subheader("4. Add your evidence")
@@ -647,6 +747,8 @@ with st.sidebar:
         else:
             st.toast("Refreshed: the next load asks Jira again", icon="🔄")
             st.rerun()
+    if health.get("code_source"):  # an older API has no code branches: no panel
+        render_code_panel(key, providers)
 
 if st.session_state.get("brief_key") != key:
     st.session_state.pop("brief", None)
@@ -657,12 +759,26 @@ if st.session_state.get("trace_key") not in (None, key):
         st.session_state.pop(name, None)
 
 if analyze:
-    with st.spinner("Reading the ticket and preparing the brief..."):
-        try:
-            st.session_state["brief"] = api("POST", f"/tickets/{key}/brief")
-            st.session_state["brief_key"] = key
-        except Exception as exc:  # noqa: BLE001
-            show_error(exc)
+    try:
+        brief_body = build_brief_request(st.session_state, key)
+    except ValueError as exc:
+        st.error(str(exc))
+    else:
+        with st.spinner(
+            "Reading the code and preparing the brief..."
+            if brief_body
+            else "Reading the ticket and preparing the brief..."
+        ):
+            try:
+                st.session_state["brief"] = api(
+                    "POST",
+                    f"/tickets/{key}/brief",
+                    brief_body,
+                    timeout=RCA_TIMEOUT_SECONDS if brief_body else UI_TIMEOUT_SECONDS,
+                )
+                st.session_state["brief_key"] = key
+            except Exception as exc:  # noqa: BLE001
+                show_error(exc)
 
 try:
     ticket = api("GET", f"/tickets/{key}")

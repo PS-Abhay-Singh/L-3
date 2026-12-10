@@ -9,6 +9,7 @@ from functools import lru_cache
 import httpx
 from fastapi import Depends, FastAPI, HTTPException
 
+from rca_agent.agent.brief_engine import BriefCache, BriefEngine
 from rca_agent.agent.evidence import EvidenceChecker
 from rca_agent.agent.rca import RCAEngine, RCAInputError
 from rca_agent.agent.ticket_analyzer import AnalysisError, TicketAnalyzer
@@ -18,20 +19,25 @@ from rca_agent.config import Settings, get_settings
 from rca_agent.integrations.code_source import (
     CodeSource,
     CodeSourceError,
+    branch_for,
     build_code_source,
     code_source_name,
 )
 from rca_agent.integrations.jira import TicketNotFoundError, TicketSource, build_ticket_source
 from rca_agent.llm import configured_provider_names
 from rca_agent.models import (
+    BranchChoice,
+    BriefRequest,
+    CodeBranches,
+    CodeBriefResponse,
     CodeRepos,
     EvidenceAnalysisRequest,
     EvidenceCheck,
     EvidenceCheckRequest,
     RCAReport,
     RCARequest,
+    RepoBranches,
     Ticket,
-    TicketBriefResponse,
     TicketSummary,
     TraceAnalysis,
     TraceAnalysisRequest,
@@ -70,6 +76,18 @@ def get_code_source() -> CodeSource:
 
 def get_rca_engine(source: CodeSource = Depends(get_code_source)) -> RCAEngine:
     return RCAEngine(get_settings(), source=source)
+
+
+@lru_cache
+def get_brief_cache() -> BriefCache:
+    return BriefCache()
+
+
+def get_brief_engine(
+    source: CodeSource = Depends(get_code_source),
+    cache: BriefCache = Depends(get_brief_cache),
+) -> BriefEngine:
+    return BriefEngine(get_settings(), source=source, cache=cache)
 
 
 @asynccontextmanager
@@ -119,8 +137,12 @@ async def list_in_progress_tickets(
 
 
 @app.post("/cache/clear")
-async def clear_ticket_cache(source: TicketSource = Depends(get_ticket_source)) -> dict[str, bool]:
-    """Forget remembered Jira answers so the next request asks Jira again."""
+async def clear_ticket_cache(
+    source: TicketSource = Depends(get_ticket_source),
+    briefs: BriefCache = Depends(get_brief_cache),
+) -> dict[str, bool]:
+    """Forget remembered Jira answers and code briefs so the next request starts fresh."""
+    briefs.clear()
     clear = getattr(source, "clear", None)
     if clear is None:
         return {"cleared": False}  # dev mode reads local files: nothing is cached
@@ -138,16 +160,25 @@ async def get_ticket(key: str, source: TicketSource = Depends(get_ticket_source)
         raise HTTPException(502, f"Jira request failed: {exc}") from exc
 
 
-@app.post("/tickets/{key}/brief", response_model=TicketBriefResponse)
+@app.post("/tickets/{key}/brief", response_model=CodeBriefResponse)
 async def brief_ticket(
     key: str,
+    body: BriefRequest | None = None,
     source: TicketSource = Depends(get_ticket_source),
     analyzer: TicketAnalyzer = Depends(get_analyzer),
-) -> TicketBriefResponse:
+    engine: BriefEngine = Depends(get_brief_engine),
+) -> CodeBriefResponse:
+    """The brief from the ticket text alone (no body), or from the working branch's code."""
     ticket = await get_ticket(key, source)
     try:
+        if body is not None and body.use_code:
+            return await engine.generate(ticket, body)
         brief, info = await analyzer.brief_with_info(ticket)
-        return TicketBriefResponse(**brief.model_dump(), llm=info)
+        return CodeBriefResponse(**brief.model_dump(), llm=info)
+    except RCAInputError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    except CodeSourceError as exc:
+        raise HTTPException(502, str(exc)) from exc
     except AnalysisError as exc:
         raise HTTPException(503, str(exc)) from exc
 
@@ -221,6 +252,45 @@ async def code_repos(
         repos=code.repos_for_project(ticket.project),
         providers=configured_provider_names(settings),
     )
+
+
+BRANCH_LIST_LIMIT = 50
+
+
+@app.get("/tickets/{key}/code-branches", response_model=CodeBranches)
+async def code_branches(
+    key: str,
+    q: str = "",
+    branch: str = "",
+    source: TicketSource = Depends(get_ticket_source),
+    code: CodeSource = Depends(get_code_source),
+    settings: Settings = Depends(get_settings),
+) -> CodeBranches:
+    """Branches of the ticket's repos for the branch picker, newest first, filtered by `q`.
+
+    For the chosen `branch` (else CODE_BRANCH) each repo also reports the commit it points to, or
+    nothing when that repo does not have it. A repo that cannot be listed says why; the rest load.
+    """
+    ticket = await get_ticket(key, source)
+    repos: list[RepoBranches] = []
+    for repo in code.repos_for_project(ticket.project):
+        entry = RepoBranches(repo=repo, branches=[])
+        try:
+            found = await code.list_branches(repo, q, BRANCH_LIST_LIMIT)
+            entry.branches = [
+                BranchChoice(name=b.name, commit=b.commit, date=b.date) for b in found
+            ]
+        except CodeSourceError as exc:
+            entry.error = str(exc)
+        wanted = branch_for(settings, repo, branch)
+        if wanted and not entry.error:
+            try:
+                name, commit = await code.resolve_ref(repo, wanted)
+                entry.selected = BranchChoice(name=name, commit=commit or "", date="")
+            except CodeSourceError:
+                entry.selected = None  # this repo does not have the branch
+        repos.append(entry)
+    return CodeBranches(source=code.name, default_branch=settings.code_branch, repos=repos)
 
 
 @app.post("/tickets/{key}/rca", response_model=RCAReport)

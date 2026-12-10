@@ -51,6 +51,11 @@ class Settings(BaseSettings):
     # Jira project key -> Bitbucket repo slugs. A single string is accepted too.
     project_repo_map: dict[str, list[str]] = {}
 
+    # The working branch (or commit) the code is read at. A request can override it; a repo can have
+    # its own entry. Blank means each repo's default branch.
+    code_branch: str = ""
+    repo_branch_map: dict[str, str] = {}
+
     bitbucket_timeout_seconds: float = 15
     # Phase 3 (RCA) limits
     sample_repos_dir: Path = PROJECT_ROOT / "data" / "sample_repos"
@@ -98,6 +103,11 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [p.strip() for p in v.split(",") if p.strip()]
         return v
+
+    @field_validator("code_branch")
+    @classmethod
+    def _strip_branch(cls, v: str) -> str:
+        return v.strip()
 
     @field_validator("project_repo_map", mode="before")
     @classmethod

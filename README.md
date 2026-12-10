@@ -135,6 +135,41 @@ box (optional: a file or function name), a consent tick-box and **Generate RCA**
   Masking is pattern-based, so do not rely on it for secrets without a recognisable shape. Very
   long lines (minified code) are cut when shown. AI text is shown with images and HTML disabled.
 
+### Code-grounded brief and the working branch
+
+By default "Analyze ticket" writes the brief from the Jira text alone, so the problem, expected
+solution and evidence checklist are the AI's reading of the ticket. With **Use the code to write the
+brief** ticked (sidebar, shown when a code source is configured) the brief is written from the real
+code of your working branch instead.
+
+- **Pick the branch in the sidebar.** The list shows the branches of the ticket's repositories
+  (newest first). Type to filter, or type a full branch name such as
+  `backup/prod/from-2026-11-18`. It starts on `CODE_BRANCH` from `.env`. For the chosen branch the
+  sidebar shows which repository has it (and its commit) and which does not.
+- **No silent fallback.** A repository without that branch is skipped with a warning. If none has
+  it, the brief stops with an error. Blank means each repository's default branch (the behaviour
+  before branches existed). `REPO_BRANCH_MAP` sets a different branch for one repository.
+- **Pinned to a commit.** The branch is resolved to its latest commit once, and every file list and
+  file read uses that commit, so a push while the brief is being written cannot change what the AI
+  saw. The banner shows `repo@branch@commit` and the files read.
+- **Same consent as the RCA.** Code excerpts go to an AI provider only after you tick the box for
+  that ticket. Secrets are masked first. Hints (a file, function or log message) are optional.
+- **How it works.** Rules pick candidate files from the ticket's own words (identifiers, file
+  names, backticked names, title, error text) and your hints. The AI may ask for up to
+  `RCA_MAX_ROUNDS` rounds of more files, then writes the brief: the problem and expected solution
+  explained by what the code does, "What the code does" statements with citations, and an evidence
+  checklist whose items carry the exact log message, step name or id to search for, taken from the
+  code, with where the code produces it.
+- **Nothing is taken on trust.** A statement about the code is kept only if its citation passes the
+  RCA's checks (the file was read, the lines were shown to the AI, the quote is in those lines). A
+  search term must appear in the code that was read. If no statement about the code survives, the
+  problem and expected solution are prefixed "Not checked against the code". If no code matches the
+  ticket the API answers 422 and asks for hints instead of guessing.
+- **Cached.** A finished code brief is remembered per ticket text, hints and branch commit, so
+  clicking again costs nothing; **Refresh from Jira** forgets it. A ticket-only brief (box
+  unticked) still works and shows a "Not checked against the code" banner.
+- The RCA reads the same branch (the sidebar choice is sent with the RCA request too).
+
 ### Term check (a separate page)
 
 A feature of its own, apart from the ticket flow: the **Term check** page (in the Streamlit
@@ -158,7 +193,7 @@ numbers and short snippets with the matched words in bold.
 
 ### Verified
 
-- 609 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
+- 689 automated tests pass (Jira and Bitbucket calls mocked with `respx`, the AI providers
   replaced by fakes).
 - The NVIDIA fallback is tested with fakes only. It has not been run against the real NVIDIA
   service yet: add `NVIDIA_API_KEY` to `.env` to try it.
@@ -274,6 +309,8 @@ All settings come from `.env` (or environment variables). Blank values count as 
 | `BITBUCKET_WORKSPACE` | | Workspace ID, e.g. `aggdata` (RCA) |
 | `BITBUCKET_EMAIL` / `BITBUCKET_API_TOKEN` | | Atlassian email + scoped token (RCA) |
 | `PROJECT_REPO_MAP` | `{}` | JSON: Jira project to repo slugs, e.g. `{"AI": ["ai-supervisor"]}` (RCA) |
+| `CODE_BRANCH` | blank | The working branch (or commit) the brief and RCA read, e.g. `backup/prod/from-2026-11-18`. Blank = each repository's default branch. The sidebar picker can change it |
+| `REPO_BRANCH_MAP` | `{}` | JSON: repo slug to branch, for a repository whose branch differs from `CODE_BRANCH` |
 | `MAX_CODE_CHARS`, `MAX_CODE_TOTAL_CHARS` | 24000 / 40000 | Code sent in the first AI call, and in total over all rounds (RCA) |
 | `MAX_CODE_FILE_BYTES`, `MAX_CODE_LISTING` | 200000 / 3000 | Largest file read, and most files listed per repository (RCA) |
 | `RCA_MAX_ROUNDS` | 2 | Rounds in which the AI may ask for more code, before the final answer (RCA) |
@@ -298,9 +335,10 @@ uses a Bitbucket username plus token.
 | `GET /tickets/in-progress` | The caller's In Progress tickets, same shape |
 | `GET /term-check/status` | Whether the term check is configured, and the index name |
 | `POST /term-check` | Body `{file_name, terms}`. Per term: found, chunk numbers, snippets, how it was found. 503 when not configured, 502 for a rejected login, unreachable host, timeout or server error |
-| `POST /cache/clear` | Forget remembered Jira answers (`{"cleared": true}`; `false` when nothing is cached, as in dev mode) |
+| `POST /cache/clear` | Forget remembered Jira answers and code briefs (`{"cleared": true}`; `false` when no Jira answers are cached, as in dev mode) |
 | `GET /tickets/{key}` | One ticket with description and comments |
-| `POST /tickets/{key}/brief` | The TicketBrief (problem, expected solution, facts, unknowns, evidence checklist) plus `llm` (who answered) |
+| `POST /tickets/{key}/brief` | The TicketBrief (problem, expected solution, facts, unknowns, evidence checklist) plus `llm` (who answered) and `mode` (`ticket_only`). With a body `{use_code, allow_code_to_ai, branch, hints}` and `use_code` true it is written from the branch's code and also returns `refs`, `files_read`, `code_facts`, `evidence_refs` and `warnings`. 400 without consent, 422 when no repository is mapped or no code matches, 502 when Bitbucket refuses or the branch is missing, 503 when no AI provider answers |
+| `GET /tickets/{key}/code-branches` | The branch picker: branches per mapped repository (`?q=` filters, newest first, 50 per repository), `default_branch` from `CODE_BRANCH`, and with `?branch=` which repositories have it and at which commit |
 | `POST /tickets/{key}/evidence/check` | Checks pasted evidence per checklist item: verdicts, follow-up questions, `ready_for_rca` (true when at least one item is OK), `proceed_warnings`, and `llm` (who reviewed it; `null` if only the rules ran) |
 | `POST /tickets/{key}/trace-analysis` | Trace mode: reads uploaded Langfuse traces plus context and returns ranked suspect stages, what to check next, `ready_for_phase3`, a masked `digest`, and `llm` |
 | `POST /tickets/{key}/evidence/culprit` | Checklist mode: reads the evidence text (not screenshots) plus context and returns ranked suspect stages in the same shape as `trace-analysis` (`digest`, `suspects`, `ready_for_phase3`, `llm`) |
@@ -379,6 +417,9 @@ src/rca_agent/
   agent/trace_timeline.py    Langfuse trace export to a compact timeline and rule facts
   agent/trace_analysis.py    trace mode: suspect stages and the confirmation chat (through the chain)
   agent/rca.py               Phase 3: the RCA engine (consent, gather code, explore rounds, final answer)
+  agent/brief_engine.py      the code-grounded brief: ticket keywords, branch, explore rounds, final brief, cache
+  agent/brief_checks.py      checks the brief's code claims and search terms against the code read
+  agent/code_context.py      what the AI is shown from the code (shared by the brief and the RCA)
   agent/rca_retrieval.py     keywords, file scoring and excerpts from the culprit, trace and hints
   agent/rca_checks.py        validates citations, commits and trace evidence; caps confidence
   agent/rca_markdown.py      the report as Markdown for Jira

@@ -41,6 +41,22 @@ class CommitInfo:
     message: str  # the first line only
 
 
+@dataclass(frozen=True)
+class BranchInfo:
+    name: str
+    commit: str  # the branch's head commit ("" when unknown)
+    date: str  # when that commit was made ("" when unknown)
+
+
+def branch_for(settings: Settings, repo: str, requested: str | None) -> str | None:
+    """The branch (or commit) to read `repo` at: the request, else the repo's own entry, else
+    CODE_BRANCH. None means the repo's default branch (the behaviour before branches existed)."""
+    for value in (requested, settings.repo_branch_map.get(repo), settings.code_branch):
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
 class CodeSource(Protocol):
     name: Literal["bitbucket", "sample"]
 
@@ -49,6 +65,15 @@ class CodeSource(Protocol):
     async def default_ref(self, repo: str) -> str: ...
 
     async def head_commit(self, repo: str, ref: str) -> str | None: ...
+
+    async def resolve_ref(self, repo: str, branch: str) -> tuple[str, str | None]:
+        """The branch (or commit) and the commit it points to now. Raises CodeSourceError if the
+        repo has no such branch: never falls back to another branch."""
+        ...
+
+    async def list_branches(self, repo: str, query: str, limit: int) -> list[BranchInfo]:
+        """Branches whose name contains `query`, newest first."""
+        ...
 
     async def list_files(self, repo: str, ref: str) -> tuple[list[str], bool]:
         """Code paths in the repo, and whether the list was cut at the cap."""
@@ -130,6 +155,12 @@ class LocalSampleCodeSource:
 
     async def head_commit(self, repo: str, ref: str) -> str | None:
         return None
+
+    async def resolve_ref(self, repo: str, branch: str) -> tuple[str, str | None]:
+        return branch, None  # sample repos have one version of the code
+
+    async def list_branches(self, repo: str, query: str, limit: int) -> list[BranchInfo]:
+        return [BranchInfo("main", "", "")]
 
     async def list_files(self, repo: str, ref: str) -> tuple[list[str], bool]:
         base = self._repo_dir(repo)
