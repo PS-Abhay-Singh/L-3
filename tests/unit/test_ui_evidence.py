@@ -84,7 +84,6 @@ def check_button(at: AppTest) -> Any:
 def test_evidence_step_renders_and_shows_verdicts(posts: list[tuple[str, Any]]) -> None:
     at = open_with_brief()
     at.text_area(key="text_PAY-101_0").set_value(PLAIN)
-    at.text_input(key="example_id_PAY-101").set_value("req-123")
     check_button(at).click().run()
     assert not at.exception
 
@@ -98,7 +97,7 @@ def test_evidence_step_renders_and_shows_verdicts(posts: list[tuple[str, Any]]) 
         "skipped": False,
         "skip_reason": None,
     }
-    assert body["example_id"] == "req-123"
+    assert set(body) == {"brief", "evidence"}  # no window or example id is sent
     assert body["brief"]["problem"] == BRIEF["problem"]
 
     text = " ".join(m.value for m in at.markdown)
@@ -117,13 +116,12 @@ def test_skipped_item_is_sent_with_reason(posts: list[tuple[str, Any]]) -> None:
     assert body["evidence"][0]["skip_reason"] == "no access"
 
 
-def test_bad_window_text_shows_error_and_posts_nothing(posts: list[tuple[str, Any]]) -> None:
+def test_the_evidence_step_has_no_window_or_example_id_fields(
+    posts: list[tuple[str, Any]],
+) -> None:
     at = open_with_brief()
-    before = len(posts)
-    at.text_input(key="win_start_PAY-101").set_value("garbage")
-    check_button(at).click().run()
-    assert at.error and "YYYY-MM-DD HH:MM" in at.error[0].value
-    assert len(posts) == before
+    labels = [t.label for t in at.text_input]
+    assert not any("window" in label.lower() or "example" in label.lower() for label in labels)
 
 
 def test_oversized_paste_shows_short_error_and_posts_nothing(

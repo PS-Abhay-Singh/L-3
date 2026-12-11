@@ -14,7 +14,6 @@ from rca_agent.ui.helpers import (
     PROVIDER_NAMES,
     RCA_TIMEOUT_SECONDS,
     UI_TIMEOUT_SECONDS,
-    WINDOW_HINT,
     branch_options,
     branch_status_lines,
     build_brief_request,
@@ -28,7 +27,6 @@ from rca_agent.ui.helpers import (
     filter_tickets,
     llm_caption,
     next_step_hint,
-    parse_window_text,
     progress_steps,
     shorten,
     show_llm_caption,
@@ -614,26 +612,13 @@ def render_checklist_mode(key: str) -> None:
                         accept_multiple_files=True,
                         key=f"file_{key}_{i}",
                     )
-        w1, w2 = st.columns(2)
-        w1.text_input(f"Incident window start (UTC, {WINDOW_HINT})", key=f"win_start_{key}")
-        w2.text_input(f"Incident window end (UTC, {WINDOW_HINT})", key=f"win_end_{key}")
-        st.text_input("Example failing request or trace id", key=f"example_id_{key}")
-
         if st.button("Check evidence", type="primary"):
             try:
-                window_start = parse_window_text(st.session_state.get(f"win_start_{key}", ""))
-                window_end = parse_window_text(st.session_state.get(f"win_end_{key}", ""))
                 evidence = collect_evidence(st.session_state, key, brief)
             except ValueError as exc:
                 st.error(str(exc))
             else:
-                payload = {
-                    "brief": brief,
-                    "evidence": evidence,
-                    "window_start": window_start,
-                    "window_end": window_end,
-                    "example_id": (st.session_state.get(f"example_id_{key}") or "").strip() or None,
-                }
+                payload = {"brief": brief, "evidence": evidence}
                 with st.spinner("Checking the evidence..."):
                     try:
                         st.session_state["evidence_result"] = api(

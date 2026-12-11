@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime
 from typing import Any, Protocol
 
 import streamlit as st
@@ -18,8 +17,6 @@ from rca_agent.models import (
     MAX_TRACE_FILES,
 )
 
-WINDOW_FORMAT = "%Y-%m-%d %H:%M"
-WINDOW_HINT = "YYYY-MM-DD HH:MM"
 # How long the UI waits for the API. Must cover reading images and the review, each of which may
 # fail slowly on OpenAI before NVIDIA answers.
 UI_TIMEOUT_SECONDS = 240.0
@@ -94,20 +91,6 @@ def collect_evidence(state: _State, key: str, brief: dict[str, Any]) -> list[dic
     if images > MAX_IMAGES_PER_REQUEST:
         raise ValueError(f"At most {MAX_IMAGES_PER_REQUEST} images per check (you added {images}).")
     return entries
-
-
-def parse_window_text(text: str) -> str | None:
-    """Turn 'YYYY-MM-DD HH:MM' (UTC) into an ISO string ending in Z. Blank gives None."""
-    text = text.strip()
-    if not text:
-        return None
-    try:
-        parsed = datetime.strptime(text, WINDOW_FORMAT)
-    except ValueError as exc:
-        raise ValueError(
-            f"Use the format {WINDOW_HINT} (UTC), for example 2026-12-01 10:00"
-        ) from exc
-    return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def shorten(text: str, limit: int = 500) -> str:

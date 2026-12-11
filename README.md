@@ -11,7 +11,7 @@ logs and traces to collect, helps you find the culprit stage, and then writes a 
 > Code is sent to an AI provider only after you tick a consent box.
 
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![Tests](https://img.shields.io/badge/tests-689%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-686%20passing-brightgreen)
 ![Typing](https://img.shields.io/badge/mypy-strict-blue)
 ![Access](https://img.shields.io/badge/Jira%20%26%20Bitbucket-read--only-success)
 
@@ -77,7 +77,7 @@ middle cannot change what the AI saw.
 
 ### ✅ Verified
 
-- **689 automated tests** pass (Jira and Bitbucket mocked with `respx`, the AI providers replaced by
+- **686 automated tests** pass (Jira and Bitbucket mocked with `respx`, the AI providers replaced by
   fakes, the UI driven with Streamlit's `AppTest`).
 - `ruff` and `mypy --strict` are clean.
 - The API and the UI were run locally in dev mode and checked in a browser, including the branch
@@ -149,12 +149,12 @@ middle cannot change what the AI saw.
 
 - For each checklist item paste text and/or upload **several files** (`.log`, `.txt`, `.json`,
   `.csv`, up to 1 MB of text per item) and **screenshots** (`.png`, `.jpg`, `.jpeg`, up to 5 MB each,
-  5 per check), or mark the item "I can't get this". Optionally give the incident window (UTC) and
-  an example failing request or trace id.
+  5 per check), or mark the item "I can't get this".
 - Each file is rule-checked on its own and named in the result; an item is OK only if every file
   is. Rules recognise CloudWatch Logs Insights exports (JSON, CSV), Langfuse trace JSON and plain
-  timestamped logs, and check: not empty, timestamps present and in the window, the example id
-  appears, an error line exists, the JSON is not cut off.
+  timestamped logs, and check: not empty, timestamps present, an error line exists, the JSON is not cut off.
+  (The API can also take an incident window and an example id for two more checks; the page does
+  not ask for them.)
 - **Screenshots** are read into text by a vision model (OpenAI, or NVIDIA if `NVIDIA_VISION_MODEL`
   is set), then masked and reviewed like any other evidence. An image itself cannot be masked: crop
   out secrets and personal data first.
@@ -487,7 +487,7 @@ src/rca_agent/
   to 50 tickets and a ticket up to 100 comments.
 - A ticket-only brief is not cached (each click calls the AI); Jira answers and code briefs are.
 - Evidence is limited to 10 items (1 MB of text each; images 5 MB, 5 per check) and lives only in
-  the browser session. Time windows are UTC.
+  the browser session.
 - NVIDIA's default model is text-only (set `NVIDIA_VISION_MODEL` for screenshots), and its hosted
   vision endpoints may reject large inline images (reportedly about 180 KB).
 - **Trace mode:** the exports seen so far have no per-step input or output, so the analysis can say

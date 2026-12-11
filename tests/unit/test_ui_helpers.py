@@ -8,7 +8,6 @@ from rca_agent.ui.helpers import (
     collect_evidence,
     decode_upload,
     llm_caption,
-    parse_window_text,
     upload_to_part,
 )
 
@@ -19,21 +18,6 @@ def test_decode_upload_strips_bom_and_replaces_invalid_bytes() -> None:
 
 def test_decode_upload_keeps_normal_utf8() -> None:
     assert decode_upload("café ✓".encode()) == "café ✓"
-
-
-def test_parse_window_text_blank_gives_none() -> None:
-    assert parse_window_text("") is None
-    assert parse_window_text("   ") is None
-
-
-def test_parse_window_text_valid_is_utc_iso() -> None:
-    assert parse_window_text("2026-12-01 10:00") == "2026-12-01T10:00:00Z"
-    assert parse_window_text(" 2026-12-01 10:05 ") == "2026-12-01T10:05:00Z"
-
-
-def test_parse_window_text_invalid_names_expected_format() -> None:
-    with pytest.raises(ValueError, match="YYYY-MM-DD HH:MM"):
-        parse_window_text("yesterday")
 
 
 def test_shorten_truncates_long_text() -> None:
