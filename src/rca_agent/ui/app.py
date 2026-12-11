@@ -138,11 +138,6 @@ def render_brief_basis(brief: dict[str, Any]) -> None:
             "Not checked against the code: this brief comes from the ticket text only. "
             "Tick 'Use the code' in the sidebar to ground it in the working branch."
         )
-    warnings = brief.get("warnings", [])
-    if warnings:
-        with st.expander(f"Warnings ({len(warnings)})"):
-            for warning in warnings:
-                st.markdown(f"- {warning}")
 
 
 def render_evidence_result(result: dict[str, Any]) -> None:

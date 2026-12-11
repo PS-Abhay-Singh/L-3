@@ -208,12 +208,13 @@ def test_a_code_brief_sends_branch_hints_and_consent_and_shows_what_it_was_based
     assert "Not checked against the code" not in text
 
 
-def test_the_warnings_of_a_code_brief_are_shown(api: Api) -> None:
+def test_the_warnings_of_a_code_brief_are_not_listed_on_the_page(api: Api) -> None:
     at = start()
     at.sidebar.checkbox(key="brief_consent_PAY-101").check()
     at = analyze(at.run())
-    assert any("Warnings (1)" in e.label for e in at.expander)
-    assert "that file was not read" in page_text(at)
+    assert not any("Warnings" in e.label for e in at.expander)
+    assert "that file was not read" not in page_text(at)
+    assert "Based on the code" in page_text(at)  # the brief itself is still shown
 
 
 def test_without_the_code_tick_the_brief_is_ticket_only_and_says_so(api: Api) -> None:
