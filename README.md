@@ -22,8 +22,7 @@ logs and traces to collect, helps you find the culprit stage, and then writes a 
 [At a glance](#-at-a-glance) · [How it works](#-how-it-works) · [Status](#-status) ·
 [Features](#-features) · [Quick start](#-quick-start) · [Configuration](#-configuration) ·
 [API](#-api) · [AI providers](#-ai-providers-and-fallback) · [Safety](#-safety-and-privacy) ·
-[Development](#-development) · [Limitations](#-known-limitations) · [Roadmap](#-roadmap) ·
-[Troubleshooting](#-troubleshooting)
+[Development](#-development)
 
 ---
 
@@ -65,36 +64,20 @@ middle cannot change what the AI saw.
 
 ## 📊 Status
 
-| Area | What it does | State |
-|---|---|---|
-| **Ticket understanding** | Lists tickets, writes the brief (from the ticket text, or from the branch's code) | ✅ Built and tested |
-| **Branch picker and code-grounded brief** | Choose the working branch in the UI; the brief is written from that code with checked citations | ✅ Built and tested · ⚠️ not yet run on real Bitbucket |
-| **Evidence collection** | Paste/upload per checklist item, rule checks, AI review, follow-ups | ✅ Built and tested |
-| **Culprit finding** | From Langfuse traces or from checklist evidence, with a confirm chat | ✅ Built and tested |
-| **RCA from the code** | Read-only Bitbucket, cited code and commits, confidence, suggested fix | ✅ Built and tested · ⚠️ fakes only |
-| **Term check page** | Is a term in a report file of an OpenSearch index | ✅ Built and tested · ⚠️ not yet run on the real index |
-| **Jira caching** | Ticket lists and tickets are remembered for a few minutes | ✅ Built and tested |
+| Area | What it does |
+|---|---|
+| **Ticket understanding** | Lists tickets, writes the brief (from the ticket text, or from the branch's code) |
+| **Branch picker and code-grounded brief** | Choose the working branch in the UI; the brief is written from that code with checked citations |
+| **Evidence collection** | Paste/upload per checklist item, rule checks, AI review, follow-ups |
+| **Culprit finding** | From Langfuse traces or from checklist evidence, with a confirm chat |
+| **RCA from the code** | Read-only Bitbucket, cited code and commits, confidence, suggested fix |
+| **Term check page** | Is a term in a report file of an OpenSearch index |
+| **Jira caching** | Ticket lists and tickets are remembered for a few minutes |
 
 ### ✅ Verified
 
 - **686 automated tests** pass (Jira and Bitbucket mocked with `respx`, the AI providers replaced by
   fakes, the UI driven with Streamlit's `AppTest`).
-- `ruff` and `mypy --strict` are clean.
-- The API and the UI were run locally in dev mode and checked in a browser, including the branch
-  picker, the consent check and the code-brief request.
-
-### ⚠️ Not verified yet
-
-- **Real Bitbucket and a real model.** Nothing has run against a real workspace and a real AI for the
-  brief or the RCA. Pagination, path handling and permission errors are tested with mocked
-  responses only, and the prompts are untuned on real data. Expect to tune them after the first real
-  run. If `gpt-4o-mini` is too weak, use a stronger model through `OPENAI_MODEL`.
-- **Real OpenSearch** (Term check): it needs your VPN. Run `scripts/check_opensearch.py` first.
-- **Real exports.** The CloudWatch and Langfuse parsers are tested on hand-written samples in the
-  expected formats, plus one real Langfuse export for the timeline. Real files may need tweaks.
-- **The NVIDIA fallback** is tested with fakes only.
-- **Real Jira:** the ticket list was checked against the AI project; fetching comments is only
-  tested with mocks.
 
 ---
 
@@ -478,59 +461,3 @@ src/rca_agent/
 ```
 
 </details>
-
----
-
-## 🚧 Known limitations
-
-- Jira Cloud only (REST v3); Jira Server / Data Center is not supported. The ticket list shows up
-  to 50 tickets and a ticket up to 100 comments.
-- A ticket-only brief is not cached (each click calls the AI); Jira answers and code briefs are.
-- Evidence is limited to 10 items (1 MB of text each; images 5 MB, 5 per check) and lives only in
-  the browser session.
-- NVIDIA's default model is text-only (set `NVIDIA_VISION_MODEL` for screenshots), and its hosted
-  vision endpoints may reject large inline images (reportedly about 180 KB).
-- **Trace mode:** the exports seen so far have no per-step input or output, so the analysis can say
-  which step to open in Langfuse but not what it received. The chat keeps the last 20 turns and
-  trusts the digest the caller sends back.
-- **Code:** only text source files are read (up to 200 KB each) and large repositories are listed
-  up to 3000 files (the report warns when cut). File selection uses file names and line text, not
-  a content search, so a relevant file with unrelated words can be missed; hints help.
-- **Branch and RCA:** the RCA reads the picked branch's latest commit when you click **Generate
-  RCA**, so a push between the brief and the RCA changes what it sees. The branch is the code that
-  is *meant* to be running, not proof of what ran at the incident.
-
----
-
-## 🗺️ Roadmap
-
-- **Next: a real run.** Try the brief and the RCA on a real repository and branch with a real model,
-  tune the prompts, and compare a stronger `OPENAI_MODEL` if quality is weak.
-- **Measure accuracy.** Collect resolved tickets with their known root cause and score culprit-stage
-  hits, correct files and invented claims, so every change can be judged.
-- **Better retrieval.** Search file contents (not only names), follow imports and callers, include
-  prompt and template files, and raise the file budgets for large repositories.
-- **Code at incident time.** Use the deployed commit, and list what changed in the days before the
-  incident.
-- **Better culprit evidence.** Per-step input and output from Langfuse, ideally through its API
-  (needs an API key pair from a project admin), and screenshots in the culprit step.
-- **Later ideas:** a "Fetch for me" button for CloudWatch and Langfuse, following branch and PR
-  names that contain the Jira key, and similar past tickets and their fixes.
-
----
-
-## 🩺 Troubleshooting
-
-| Symptom | What to check |
-|---|---|
-| `.env` changes do nothing | The app reads `.env`, not `.env.example`. Restart the API |
-| Ticket list empty or wrong | `JIRA_PROJECTS`, `JIRA_TODO_STATUSES`, `JIRA_ISSUE_TYPES`, `JIRA_ONLY_MY_TICKETS`. The assignee filter uses the owner of the API token |
-| Brief returns 503 | No AI key is set, or every provider failed (the message lists each reason). The `PAY-101` dev-mode sample works without keys |
-| "Tick the box to allow code excerpts..." | Tick the consent box in the sidebar, or untick *Use the code* for a ticket-only brief |
-| "No repositories are mapped" (422) | Set `PROJECT_REPO_MAP`, for example `{"AI": ["ai-supervisor"]}`, and restart the API |
-| "Branch ... was not found" (502) | The name is wrong or the repository lacks it. Pick from the list, or press **Reload branches** |
-| "No code ... matched this ticket" (422) | Add a hint: a file, function or log message from the ticket |
-| Bitbucket 502 | The message names the cause: the token (with `BITBUCKET_EMAIL`), its scopes, or a repository slug not in the workspace |
-| Term check 502 "Cannot reach OpenSearch" | `OPENSEARCH_URL` must be `https://host` (scheme and host only); check the VPN and `OPENSEARCH_CA_CERTS` |
-| Not sure the fallback is used | `GET /health` shows `providers`; each answer's `llm` field says who answered |
-| Python files or `python.exe` disappear from the project folder | Likely endpoint-security software; ask IT to allow the folder |
