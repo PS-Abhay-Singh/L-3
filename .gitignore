@@ -9,3 +9,6 @@ __pycache__/
 .claude
 L-3-initial-Description.pdf
 .superpowers/
+requirements-dev.txt
+docs
+data
